@@ -13,7 +13,7 @@ namespace SquadronPlanner;
 
 internal sealed class PlannerWindow : Window
 {
-    private const int Alternatives = 3;
+    private const int ShownPlans = 4;
 
     private readonly SheetData sheets;
     private readonly StatIcons icons;
@@ -88,14 +88,14 @@ internal sealed class PlannerWindow : Window
         drawnSize = ImGui.GetWindowSize();
         if (squadron is null)
         {
-            ImGui.TextWrapped("還沒有讀到小隊資料。請在遊戲中打開冒險者小隊的任務視窗，這裡會自動讀取小隊成員和任務需求。");
+            ImGui.TextWrapped("請在軍營打開小隊任務視窗。");
             return;
         }
 
         DrawMissionPicker();
         if (mission is null)
         {
-            ImGui.TextWrapped("請選擇任務。");
+            ImGui.TextWrapped("請選擇任務");
             return;
         }
 
@@ -112,17 +112,12 @@ internal sealed class PlannerWindow : Window
         DrawGameCheck(squadron, mission, affinity);
 
         if (ImGui.CollapsingHeader("小隊成員")) DrawRoster(squadron);
-        ImGui.Spacing();
-        ImGui.PushTextWrapPos();
-        ImGui.TextDisabled("吉兆和隨機獎勵照遊戲資料計算。未計入訓練期間的升級，升級只會讓實際數值更高，所以照這裡的安排只會更保險。");
-        ImGui.PopTextWrapPos();
     }
 
     private void DrawMissionPicker()
     {
-        var fromGame = mission is not null && reading.Mission == mission;
         ImGui.SetNextItemWidth(-1);
-        using var combo = ImRaii.Combo("##mission", mission is null ? "選擇任務" : $"{mission.Name}（Lv{mission.RequiredLevel} {mission.TypeName}）{(fromGame ? "（遊戲中選擇的任務）" : "")}");
+        using var combo = ImRaii.Combo("##mission", mission is null ? "選擇任務" : $"{mission.Name}（Lv{mission.RequiredLevel} {mission.TypeName}）");
         if (!combo) return;
 
         foreach (var group in sheets.Missions.GroupBy(m => (m.TypeId, m.TypeName)).OrderBy(g => g.Key.TypeId))
@@ -145,15 +140,13 @@ internal sealed class PlannerWindow : Window
             ImGui.Text("本週需求：");
             ImGui.SameLine(0, 0);
             DrawStats(current.Variants[read].Required);
-            ImGui.SameLine(0, 0);
-            ImGui.Text("（從遊戲讀取）");
         }
         else
         {
             ImGui.Text("本週需求：");
             ImGui.SameLine();
             ImGui.SetNextItemWidth(-1);
-            using var combo = ImRaii.Combo("##variant", index is { } picked ? Format(current.Variants[picked].Required) : "請選擇遊戲中顯示的數值");
+            using var combo = ImRaii.Combo("##variant", index is { } picked ? Format(current.Variants[picked].Required) : "選擇遊戲顯示的數值");
             if (combo)
             {
                 foreach (var (variant, i) in current.Variants.Select((v, i) => (v, i)).DistinctBy(x => x.v.Required))
@@ -165,7 +158,7 @@ internal sealed class PlannerWindow : Window
 
         if (reading.Mission == current && reading.Shown is { } shown && current.FindVariant(shown) is null)
         {
-            ImGui.TextColored(ImGuiColors.DalamudOrange, $"遊戲畫面讀到 {Format(shown)}，與這個任務的資料不符，請確認任務和需求。");
+            ImGui.TextColored(ImGuiColors.DalamudOrange, $"遊戲顯示 {Format(shown)}，與任務資料不符");
         }
 
         return variants.TryGetValue(current.RowId, out var chosen) ? current.Variants[chosen] : null;
@@ -193,25 +186,24 @@ internal sealed class PlannerWindow : Window
         {
             var ready = current.Recruits.Count(r => !r.Busy);
             ImGui.TextColored(ImGuiColors.DalamudRed, ready < Solver.TeamSize
-                ? $"可出擊的小隊成員只有 {ready} 人，至少要 {Solver.TeamSize} 人（出任務中或訓練中的成員不能出擊）。"
-                : $"沒有可出擊的成員達到任務等級 Lv{currentMission.RequiredLevel}，至少要有一人達到。");
+                ? $"可出擊成員不足 {Solver.TeamSize} 人（目前 {ready} 人）"
+                : $"沒有可出擊成員達到 Lv{currentMission.RequiredLevel}");
             ImGui.Separator();
             return;
         }
 
-        var best = plans[0];
-        if (best.SuccessPercent < 100)
-        {
-            ImGui.PushTextWrapPos();
-            ImGui.TextColored(ImGuiColors.DalamudOrange, $"目前的小隊成員怎麼訓練都無法達到 100%，最高成功率 {best.SuccessPercent}%。");
-            ImGui.PopTextWrapPos();
-        }
+        if (plans[0].SuccessPercent < 100) ImGui.TextColored(ImGuiColors.DalamudOrange, $"當前任務成功率最高 {plans[0].SuccessPercent}%");
 
-        DrawPlan(best, requirement, "best");
-
-        foreach (var (plan, i) in plans.Skip(1).Take(Alternatives).Select((p, i) => (p, i + 1)))
+        using (var tabs = ImRaii.TabBar("##plans"))
         {
-            if (ImGui.CollapsingHeader($"其他安排 {i}：成功率 {plan.SuccessPercent}%，{TrainingSummary(plan)}###alternative{i}")) DrawPlan(plan, requirement, $"alternative{i}");
+            if (tabs)
+            {
+                foreach (var (plan, i) in plans.Take(ShownPlans).Select((p, i) => (p, i)))
+                {
+                    using var tab = ImRaii.TabItem($"{plan.SuccessPercent}%・{TrainingSummary(plan)}###plan{i}");
+                    if (tab) DrawPlan(plan, requirement, $"plan{i}");
+                }
+            }
         }
 
         ImGui.Separator();
@@ -219,9 +211,6 @@ internal sealed class PlannerWindow : Window
 
     private void DrawPlan(Plan plan, Requirement requirement, string id)
     {
-        ImGui.TextColored(plan.SuccessPercent >= 100 ? ImGuiColors.HealerGreen : ImGuiColors.DalamudOrange, $"成功率 {plan.SuccessPercent}%");
-        ImGui.SameLine(0, 16);
-        ImGui.Text(TrainingSummary(plan));
         DrawAssign(plan, id);
 
         using (var table = ImRaii.Table($"##team{id}", 7, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingFixedFit))
@@ -238,7 +227,7 @@ internal sealed class PlannerWindow : Window
                 }
 
                 Row("成員合計", "", "", plan.Team.Total);
-                Row(plan.TrainingCount > 0 ? "訓練後的小隊訓練值" : "小隊訓練值", "", "", plan.TargetPool);
+                Row(plan.TrainingCount > 0 ? "訓練後訓練值" : "訓練值", "", "", plan.TargetPool);
 
                 ImGui.TableNextRow();
                 ImGui.TableNextColumn();
@@ -267,14 +256,14 @@ internal sealed class PlannerWindow : Window
         var team = plan.Team.Recruits.Select(r => r.Name).ToList();
         var state = assigner.State;
         var mine = state.TeamOrEmpty.SequenceEqual(team);
-        var reason = state.Running ? (mine ? null : "正在編入另一組安排") : !assigner.MissionWindowOpen ? "任務視窗沒有打開" : null;
+        var reason = state.Running ? (mine ? null : "編入中") : !assigner.MissionWindowOpen ? "未開任務視窗" : null;
 
         using (ImRaii.Disabled(state.Running || reason is not null))
         {
             if (ImGui.Button($"一鍵編入遊戲##{id}")) assigner.Start(team);
         }
 
-        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("在遊戲的小隊成員名單勾選這四人。不會按出擊，出擊請自己確認。");
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("在成員名單勾選這四人");
         if (reason is not null)
         {
             ImGui.SameLine();
@@ -286,13 +275,10 @@ internal sealed class PlannerWindow : Window
         switch (state)
         {
             case Assignment.OpeningList:
-                ImGui.Text("正在打開小隊成員名單…");
+                ImGui.Text("打開名單…");
                 break;
             case Assignment.Toggling toggling:
-                ImGui.Text($"正在{(toggling.Select ? "勾選" : "取消")}「{toggling.Name}」…");
-                break;
-            case Assignment.Done:
-                ImGui.TextColored(ImGuiColors.HealerGreen, "已在小隊成員名單選好這四人，請確認後自行出擊。");
+                ImGui.Text($"{(toggling.Select ? "勾選" : "取消")} {toggling.Name}…");
                 break;
             case Assignment.Failed failed:
                 ImGui.TextColored(ImGuiColors.DalamudOrange, failed.Reason);
@@ -309,7 +295,7 @@ internal sealed class PlannerWindow : Window
         var text = ChemistryText(chemistry, member.Percent) + (member.ByAffinity ? "（隨機獎勵）" : "");
         var active = member.State == ChemistryState.Active;
         ImGui.TextColored(active ? ImGuiColors.HealerGreen : ImGuiColors.DalamudGrey, text);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(active ? "吉兆生效，已計入數值" : "吉兆條件未達成，未計入數值");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(active ? "已計入" : "條件未達成");
     }
 
     private static string ChemistryText(Chemistry chemistry, int percent) =>
@@ -333,11 +319,11 @@ internal sealed class PlannerWindow : Window
         ImGui.PushTextWrapPos();
         if (totals == shown)
         {
-            ImGui.TextColored(ImGuiColors.HealerGreen, $"遊戲中選擇的四人：計算結果 {totals} 與遊戲的目前戰力相符。");
+            ImGui.TextColored(ImGuiColors.HealerGreen, $"目前戰力 {totals} 與計算相符");
         }
         else
         {
-            ImGui.TextColored(ImGuiColors.DalamudOrange, $"遊戲中選擇的四人：計算結果 {totals}，遊戲的目前戰力 {shown}，兩者不符。");
+            ImGui.TextColored(ImGuiColors.DalamudOrange, $"目前戰力 {shown}，計算 {totals}，不符");
             var names = string.Join("、", picked.Select(r => r.Name));
             if (loggedMismatches.Add($"{names} {totals} {shown}"))
                 log.Warning($"Computed totals {totals} differ from the game's 目前戰力 {shown} for {names} (pool {current.Pool}, affinity [{string.Join(", ", affinity.Targets.Select(t => t.Name))}])");
@@ -376,7 +362,7 @@ internal sealed class PlannerWindow : Window
             ImGui.TableNextColumn();
             if (recruit.Chemistry is { } chemistry) ImGui.Text(ChemistryText(chemistry, chemistry.Percent));
             ImGui.TableNextColumn();
-            if (recruit.Busy) ImGui.TextColored(ImGuiColors.DalamudGrey, "出任務或訓練中");
+            if (recruit.Busy) ImGui.TextColored(ImGuiColors.DalamudGrey, "忙碌");
             else ImGui.Text("可出擊");
         }
     }
@@ -422,7 +408,7 @@ internal sealed class PlannerWindow : Window
         }
     }
 
-    private static string TrainingSummary(Plan plan) => plan.TrainingCount == 0 ? "不需要訓練" : $"需要訓練 {plan.TrainingCount} 次";
+    private static string TrainingSummary(Plan plan) => plan.TrainingCount == 0 ? "免訓練" : $"訓練 {plan.TrainingCount} 次";
 
     private static string Format(Stats stats) => $"{StatIcons.Names[0]} {stats.Physical}　{StatIcons.Names[1]} {stats.Mental}　{StatIcons.Names[2]} {stats.Tactical}";
 }

@@ -386,6 +386,13 @@ internal static class Checks
         Check("Rank: at equal success, fewer trainings beat a smaller shortfall", Solver.Rank(fewerTrainings, smallerShortfall) < 0 && Solver.Rank(smallerShortfall, fewerTrainings) > 0,
             $"shortfalls {fewerTrainings.Shortfall} and {smallerShortfall.Shortfall}");
         Check("Rank: at equal trainings, the smaller shortfall leads", Solver.Rank(Make(2, new Stats(400, 400, 390)), Make(2, new Stats(400, 400, 300))) < 0);
+
+        var recruits = SyntheticRecruits(sheets);
+        Plan With(IReadOnlyList<Recruit> members) => new(TeamStats.Of(members, sheets.Mission(16)!, Affinity.None), Stats.Zero, [], required, required, Met.Of(required, required), 100, 0);
+        var higher = With([recruits[0], recruits[3], recruits[5], recruits[1]]);
+        var lower = With([recruits[1], recruits[2], recruits[4], recruits[6]]);
+        Check("Rank: otherwise equal, the higher total level leads", Solver.Rank(higher, lower) < 0 && Solver.Rank(lower, higher) > 0,
+            $"total levels {higher.TotalLevel} and {lower.TotalLevel}");
     }
 
     private static List<Recruit> SyntheticRecruits(SheetData sheets) =>

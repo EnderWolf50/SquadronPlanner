@@ -39,8 +39,7 @@ public static class Solver
 
     /// <summary>
     /// Higher success first, then fewer training sessions, then the smaller shortfall, so among plans that fall
-    /// equally short the closest one leads, then teams that waste less mission EXP (more recruits below the level cap,
-    /// lower total level), then the larger margin over the requirement.
+    /// equally short the closest one leads, then the higher total level, then the larger margin over the requirement.
     /// </summary>
     public static int Rank(Plan a, Plan b)
     {
@@ -48,8 +47,7 @@ public static class Solver
         if ((order = b.SuccessPercent.CompareTo(a.SuccessPercent)) != 0) return order;
         if ((order = a.TrainingCount.CompareTo(b.TrainingCount)) != 0) return order;
         if ((order = a.Shortfall.CompareTo(b.Shortfall)) != 0) return order;
-        if ((order = b.RecruitsBelowMaxLevel.CompareTo(a.RecruitsBelowMaxLevel)) != 0) return order;
-        if ((order = a.TotalLevel.CompareTo(b.TotalLevel)) != 0) return order;
+        if ((order = b.TotalLevel.CompareTo(a.TotalLevel)) != 0) return order;
         return b.Slack.CompareTo(a.Slack);
     }
 

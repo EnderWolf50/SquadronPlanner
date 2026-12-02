@@ -134,7 +134,6 @@ public sealed record Plan(
 
     public int TrainingCount => Training.Count;
 
-    public int RecruitsBelowMaxLevel => Team.Recruits.Count(r => r.Level < Recruit.MaxLevel);
 
     public int TotalLevel => Team.Recruits.Sum(r => r.Level);
 }

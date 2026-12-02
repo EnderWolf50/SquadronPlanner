@@ -68,7 +68,7 @@ internal sealed unsafe class TeamAssigner(GameReader reader, IPluginLog log)
         var mission = reader.Ready(GameReader.AddonName);
         if (mission == null)
         {
-            State = new Assignment.Failed(team, "任務視窗沒有打開。");
+            State = new Assignment.Failed(team, "未開任務視窗");
             return;
         }
 
@@ -87,7 +87,7 @@ internal sealed unsafe class TeamAssigner(GameReader reader, IPluginLog log)
         if (!State.Running) return;
         if (!MissionWindowOpen)
         {
-            Cancel("任務視窗已關閉，已停止編入。");
+            Cancel("任務視窗已關閉，停止編入");
             return;
         }
 
@@ -97,13 +97,13 @@ internal sealed unsafe class TeamAssigner(GameReader reader, IPluginLog log)
         {
             case Assignment.OpeningList opening:
                 if (list is not null) Next(opening.Team, list, 0);
-                else if (now > opening.Deadline) State = new Assignment.Failed(opening.Team, "沒有打開小隊成員名單。請在任務視窗手動打開名單後再按一次。");
+                else if (now > opening.Deadline) State = new Assignment.Failed(opening.Team, "名單沒有打開，請手動打開後再試");
                 break;
 
             case Assignment.Toggling toggling:
                 if (list?.Rows.FirstOrDefault(r => r.Index == toggling.Row) is { } row && row.Selected == toggling.Select) Next(toggling.Team, list, toggling.Toggles);
                 else if (now > toggling.Deadline)
-                    State = new Assignment.Failed(toggling.Team, $"{(toggling.Select ? "勾選" : "取消")}「{toggling.Name}」後名單沒有變化，已停止編入。");
+                    State = new Assignment.Failed(toggling.Team, $"{(toggling.Select ? "勾選" : "取消")} {toggling.Name} 沒有反應，停止編入");
                 break;
         }
     }
@@ -113,7 +113,7 @@ internal sealed unsafe class TeamAssigner(GameReader reader, IPluginLog log)
         var missing = team.Where(name => list.Rows.All(r => r.Name != name)).ToList();
         if (missing.Count > 0)
         {
-            State = new Assignment.Failed(team, $"小隊成員名單裡找不到：{string.Join("、", missing)}。{(toggles == 0 ? "沒有變更任何勾選。" : "")}");
+            State = new Assignment.Failed(team, $"名單裡找不到：{string.Join("、", missing)}");
             return;
         }
 
@@ -132,7 +132,7 @@ internal sealed unsafe class TeamAssigner(GameReader reader, IPluginLog log)
         var addon = reader.Ready(GameReader.MemberListName);
         if (addon == null || toggles >= MaxToggles)
         {
-            State = new Assignment.Failed(team, "小隊成員名單沒有回應，已停止編入。");
+            State = new Assignment.Failed(team, "名單沒有回應，停止編入");
             return;
         }
 
