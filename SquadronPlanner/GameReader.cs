@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Client.System.String;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -25,11 +26,20 @@ internal sealed record MemberList(IReadOnlyList<MemberListRow> Rows)
     public IEnumerable<MemberListRow> Selected => Rows.Where(r => r.Selected);
 }
 
+/// <summary>A non-empty text node of an addon: its address, its path of node-list indices and NodeIds from the root, and its text.</summary>
+internal readonly record struct TextNode(nint Address, string Path, string Text);
+
 /// <summary>Turns raw game memory into domain values. Every pointer and count is checked here and nowhere else.</summary>
 internal sealed unsafe class GameReader(SheetData sheets, IGameGui gameGui, IPluginLog log)
 {
     public const string AddonName = "GcArmyExpedition";
     public const string MemberListName = "GcArmyMemberList";
+
+    /// <summary>Every squadron window's addon name starts with this.</summary>
+    public const string SquadronAddonPrefix = "GcArmy";
+
+    // List rows sit in item renderer components inside a list component, three levels below the root.
+    private const int MaxComponentDepth = 4;
 
     // Not named in ClientStructs: Squadronista reads the selected GcArmyExpedition row id here (Utils.SelectedMission).
     private const int SelectedMissionOffset = 6536;
@@ -283,6 +293,8 @@ internal sealed unsafe class GameReader(SheetData sheets, IGameGui gameGui, IPlu
             log.Info($"[debug] {MemberListName} is not open");
         }
 
+        LogSquadronAddons();
+
         if (addon.IsNull)
         {
             log.Info($"[debug] {AddonName} is not open");
@@ -292,14 +304,15 @@ internal sealed unsafe class GameReader(SheetData sheets, IGameGui gameGui, IPlu
         var index = 0;
         foreach (var value in addon.AtkValues) log.Info($"[debug] AtkValue[{index++}] {value.ValueType} {value.GetValue()}");
 
-        var unit = (AtkUnitBase*)addon.Address;
-        LogTextNodes(ref unit->UldManager, "root", 0);
     }
 
     private void LogMembers()
     {
         var manager = GcArmyManager.Instance();
         if (manager == null || manager->Data == null) return;
+
+        var applicant = manager->Data->RecruitMember.ENpcResidentId;
+        log.Info($"[debug] RecruitMember resident {applicant} '{(applicant == 0 ? "" : sheets.ResidentName(applicant))}' unique outfit {SheetData.HasUniqueOutfit(applicant)}");
 
         foreach (var member in manager->Data->Members)
         {
@@ -310,18 +323,45 @@ internal sealed unsafe class GameReader(SheetData sheets, IGameGui gameGui, IPlu
         }
     }
 
-    private void LogTextNodes(ref AtkUldManager uld, string path, int depth)
+    private void LogSquadronAddons()
     {
-        if (uld.NodeList == null || depth > 3) return;
+        var manager = RaptureAtkUnitManager.Instance();
+        if (manager == null) return;
+
+        ref var units = ref manager->AllLoadedUnitsList;
+        for (var i = 0; i < units.Count; i++)
+        {
+            var unit = units.Entries[i].Value;
+            if (unit == null || !unit->IsVisible) continue;
+            var name = unit->NameString;
+            if (!name.StartsWith(SquadronAddonPrefix, System.StringComparison.Ordinal)) continue;
+
+            var nodes = TextNodes(unit);
+            log.Info($"[debug] {name} visible, {nodes.Count} text nodes");
+            foreach (var node in nodes) log.Info($"[debug]   {node.Path} '{node.Text}'");
+        }
+    }
+
+    /// <summary>The non-empty text nodes of an addon, through its root and its components' node lists.</summary>
+    public static List<TextNode> TextNodes(AtkUnitBase* addon)
+    {
+        var nodes = new List<TextNode>();
+        if (addon != null) CollectTextNodes(ref addon->UldManager, "root", 0, nodes);
+        return nodes;
+    }
+
+    private static void CollectTextNodes(ref AtkUldManager uld, string path, int depth, List<TextNode> into)
+    {
+        if (uld.NodeList == null || depth > MaxComponentDepth) return;
         for (var i = 0; i < uld.NodeListCount; i++)
         {
             var node = uld.NodeList[i];
             if (node == null) continue;
 
             var here = $"{path}[{i}]#{node->NodeId}";
-            if (node->Type == NodeType.Text && Text(ref ((AtkTextNode*)node)->NodeText) is { Length: > 0 } text) log.Info($"[debug] {here} '{text}'");
+            if (node->Type == NodeType.Text && Text(ref ((AtkTextNode*)node)->NodeText) is { Length: > 0 } text) into.Add(new TextNode((nint)node, here, text));
             var component = Component(node);
-            if (component != null) LogTextNodes(ref component->UldManager, here, depth + 1);
+            if (component != null) CollectTextNodes(ref component->UldManager, here, depth + 1, into);
         }
     }
 }

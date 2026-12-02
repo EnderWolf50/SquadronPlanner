@@ -25,6 +25,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly IPluginLog log;
     private readonly GameReader reader;
     private readonly TeamAssigner assigner;
+    private readonly UniqueOutfitMarker marker;
     private readonly PlannerWindow window;
     private readonly WindowSystem windows = new("SquadronPlanner");
 
@@ -43,6 +44,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var sheets = SheetData.Load(data.Excel);
         reader = new GameReader(sheets, gameGui, log);
         assigner = new TeamAssigner(reader, log);
+        marker = new UniqueOutfitMarker(sheets.UniqueOutfitNames, gameGui);
         window = new PlannerWindow(sheets, new StatIcons(textures), log, assigner);
         windows.AddWindow(window);
 
@@ -50,20 +52,23 @@ public sealed unsafe class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.OpenMainUi += ToggleWindow;
         commands.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "開關冒險者小隊計算機\n/squadron debug → 把讀到的任務資料寫進 Dalamud 記錄（/xllog）",
+            HelpMessage = "開關冒險者小隊計算機\n/squadron debug → 把讀到的任務資料和小隊視窗的文字寫進 Dalamud 記錄（/xllog）",
         });
 
         lifecycle.RegisterListener(AddonEvent.PostSetup, GameReader.AddonName, OnSetup);
         lifecycle.RegisterListener(AddonEvent.PostRefresh, GameReader.AddonName, OnRefresh);
         lifecycle.RegisterListener(AddonEvent.PostUpdate, GameReader.AddonName, OnUpdate);
         lifecycle.RegisterListener(AddonEvent.PreFinalize, GameReader.AddonName, OnFinalize);
+        lifecycle.RegisterListener(AddonEvent.PostUpdate, marker.OnUpdate);
+        lifecycle.RegisterListener(AddonEvent.PreFinalize, marker.OnFinalize);
         framework.Update += OnFrameworkUpdate;
     }
 
     public void Dispose()
     {
         framework.Update -= OnFrameworkUpdate;
-        lifecycle.UnregisterListener(OnSetup, OnRefresh, OnUpdate, OnFinalize);
+        lifecycle.UnregisterListener(OnSetup, OnRefresh, OnUpdate, OnFinalize, marker.OnUpdate, marker.OnFinalize);
+        marker.Dispose();
         commands.RemoveHandler(Command);
         pluginInterface.UiBuilder.OpenMainUi -= ToggleWindow;
         pluginInterface.UiBuilder.Draw -= windows.Draw;

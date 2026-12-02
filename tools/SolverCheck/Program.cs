@@ -44,6 +44,7 @@ internal static class Checks
         Filling(sheets);
         Success(sheets);
         ChemistrySheets(sheets, gameData.Excel);
+        UniqueOutfits(sheets, gameData.Excel);
         Screenshot(sheets);
         Triggers(sheets);
         AffinityRule(sheets);
@@ -254,6 +255,20 @@ internal static class Checks
         Check("Affinity: 精靈族, 格鬥士 and 貓魅族 resolve to race 2, class 2 and race 4",
             sheets.AffinityTarget("精靈族") is { Facet: Facet.Race, Id: 2 } && sheets.AffinityTarget("格鬥士") is { Facet: Facet.ClassJob, Id: 2 }
             && sheets.AffinityTarget("貓魅族") is { Facet: Facet.Race, Id: 4 } && sheets.AffinityTarget("不存在") is null);
+    }
+
+    private static void UniqueOutfits(SheetData sheets, ExcelModule excel)
+    {
+        // Inferred from the sheets, not documented: GcArmyMember row r is the recruit ENpcResident 1016923 + r.
+        const uint residentOffset = 1016923;
+        var rows = excel.GetSheet<GcArmyMember>().ToList();
+        var flagged = rows.Where(r => r.Unknown1 != 0).ToList();
+        Check("GcArmyMember: the rows with a non-zero Unknown1, plus 1016923, are exactly the wiki's twelve unique-outfit recruits",
+            flagged.Select(r => r.RowId + residentOffset).Order().SequenceEqual(SheetData.UniqueOutfitResidents.Order()),
+            $"{rows.Count} rows; Unknown1 {string.Join(",", flagged.Select(r => $"{r.RowId}={r.Unknown1}"))}");
+        Check("UniqueOutfitNames: twelve distinct names from ENpcResident, 多爾芬 and 科爾琪 among them",
+            sheets.UniqueOutfitNames.Count == 12 && sheets.UniqueOutfitNames.Contains("多爾芬") && sheets.UniqueOutfitNames.Contains("科爾琪"),
+            string.Join("、", sheets.UniqueOutfitNames));
     }
 
     private static Recruit Member(SheetData sheets, string name, uint race, uint classJob, int level, Chemistry? chemistry = null) =>

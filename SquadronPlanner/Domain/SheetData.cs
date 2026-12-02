@@ -25,6 +25,16 @@ public sealed class SheetData
         (4, Stat.Physical, true), (5, Stat.Mental, true), (6, Stat.Tactical, true),
     ];
 
+    /// <summary>
+    /// The twelve recruits with a unique outfit, as <c>ENpcResident</c> rows: the "Unique Outfit" column of
+    /// consolegameswiki's "Squadron Recruits". <c>tools/SolverCheck</c> checks them against the <c>GcArmyMember</c> rows
+    /// that carry a non-zero value.
+    /// </summary>
+    public static readonly IReadOnlySet<uint> UniqueOutfitResidents = new HashSet<uint>
+    {
+        1016932, 1016933, 1016942, 1016943, 1016952, 1016953, 1016962, 1016963, 1016972, 1016973, 1016982, 1016983,
+    };
+
     /// <summary>A stat trait's percentage and trigger rate per chemistry tier 0..4 (columns Unknown1-5 and Unknown6-10).</summary>
     private sealed record StatTrait(Stat Stat, bool WholeTeam, int[] Percent, int[] Rate);
 
@@ -45,6 +55,10 @@ public sealed class SheetData
         this.statTraits = statTraits;
         AffinityTargets = affinityTargets;
         this.residents = residents;
+        UniqueOutfitNames = UniqueOutfitResidents
+            .Select(id => residents.GetRowOrDefault(id)?.Singular.ExtractText() ?? string.Empty)
+            .Where(name => name.Length > 0)
+            .ToHashSet();
     }
 
     public const int ChemistryTiers = 5;
@@ -58,6 +72,9 @@ public sealed class SheetData
 
     /// <summary>Every race and class a mission affinity can name (<c>GcArmyExpeditionMemberBonus</c>), with its name in the client's language.</summary>
     public IReadOnlyList<AffinityTarget> AffinityTargets { get; }
+
+    /// <summary>The unique-outfit recruits' names in the client's language, as the game's windows show them.</summary>
+    public IReadOnlySet<string> UniqueOutfitNames { get; }
 
     public static SheetData Load(ExcelModule excel)
     {
@@ -123,6 +140,8 @@ public sealed class SheetData
         return new SheetData(missions, regimens, classes, caps, statTraits, affinityTargets, excel.GetSheet<ENpcResident>());
     }
 
+    public static bool HasUniqueOutfit(uint residentId) => UniqueOutfitResidents.Contains(residentId);
+
     public Mission? Mission(uint rowId) => missionsById.GetValueOrDefault(rowId);
 
     public IEnumerable<Mission> MissionsNamed(string name) => Missions.Where(m => m.Name == name);
@@ -153,7 +172,7 @@ public sealed class SheetData
     /// <summary>The race or class a mission affinity names by this text, if any.</summary>
     public AffinityTarget? AffinityTarget(string name) => AffinityTargets.FirstOrDefault(t => t.Name == name);
 
-    private string ResidentName(uint residentId)
+    public string ResidentName(uint residentId)
     {
         if (residentNames.TryGetValue(residentId, out var name)) return name;
         name = residents.GetRowOrDefault(residentId)?.Singular.ExtractText() is { Length: > 0 } singular ? singular : $"#{residentId}";
