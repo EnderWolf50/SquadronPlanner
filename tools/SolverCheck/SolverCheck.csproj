@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../../SquadronPlanner/Domain/*.cs" Link="Domain/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Lumina" HintPath="$(DALAMUD_HOME)\Lumina.dll" Private="true" />
+    <Reference Include="Lumina.Excel" HintPath="$(DALAMUD_HOME)\Lumina.Excel.dll" Private="true" />
+  </ItemGroup>
+</Project>
