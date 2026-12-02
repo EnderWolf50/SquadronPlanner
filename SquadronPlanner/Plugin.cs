@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.Command;
@@ -26,10 +27,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly WindowSystem windows = new("SquadronPlanner");
 
     private long nextRead;
-    private bool placePending;
+    private bool openPending;
     private bool readFailureLogged;
 
-    public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IAddonLifecycle lifecycle, IDataManager data, IGameGui gameGui, IPluginLog log)
+    public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IAddonLifecycle lifecycle, IDataManager data, IGameGui gameGui, ITextureProvider textures, IPluginLog log)
     {
         this.pluginInterface = pluginInterface;
         this.commands = commands;
@@ -38,7 +39,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         var sheets = SheetData.Load(data.Excel);
         reader = new GameReader(sheets, gameGui, log);
-        window = new PlannerWindow(sheets);
+        window = new PlannerWindow(sheets, new StatIcons(textures));
         windows.AddWindow(window);
 
         pluginInterface.UiBuilder.Draw += windows.Draw;
@@ -90,7 +91,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void OnSetup(AddonEvent type, AddonArgs args)
     {
-        placePending = true;
+        openPending = true;
         Read((AtkUnitBase*)args.Addon.Address);
     }
 
@@ -98,11 +99,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void OnUpdate(AddonEvent type, AddonArgs args)
     {
-        // Placed on the first update rather than at PostSetup, where the addon may not have its final position yet.
-        if (placePending && args.Addon.IsVisible)
+        var addon = args.Addon;
+        window.Follow(addon.IsVisible ? (addon.Position, new Vector2(addon.ScaledWidth, addon.ScaledHeight)) : null);
+
+        // Opened on the first visible update rather than at PostSetup, where the addon may not have its final position yet.
+        if (openPending && addon.IsVisible)
         {
-            placePending = false;
-            window.OpenBeside(args.Addon.Position + new System.Numerics.Vector2(args.Addon.ScaledWidth, 0));
+            openPending = false;
+            window.IsOpen = true;
         }
 
         if (Environment.TickCount64 >= nextRead) Read((AtkUnitBase*)args.Addon.Address);
@@ -110,7 +114,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void OnFinalize(AddonEvent type, AddonArgs args)
     {
-        placePending = false;
+        openPending = false;
+        window.Follow(null);
         window.IsOpen = false;
         window.Observe(default);
     }

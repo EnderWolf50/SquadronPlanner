@@ -13,9 +13,9 @@ namespace SquadronPlanner;
 internal sealed class PlannerWindow : Window
 {
     private const int Alternatives = 3;
-    private static readonly string[] StatNames = ["體能", "心智", "戰術"];
 
     private readonly SheetData sheets;
+    private readonly StatIcons icons;
 
     private Squadron? squadron;
     private Reading reading;
@@ -28,10 +28,15 @@ internal sealed class PlannerWindow : Window
     private (Squadron, Mission, Requirement)? solvedFor;
     private IReadOnlyList<Plan> plans = [];
 
-    public PlannerWindow(SheetData sheets) : base("冒險者小隊計算機###SquadronPlanner")
+    private (Vector2 Position, Vector2 Size)? gameWindow;
+    private Vector2 drawnSize;
+
+    public PlannerWindow(SheetData sheets, StatIcons icons) : base("冒險者小隊計算機###SquadronPlanner")
     {
         this.sheets = sheets;
+        this.icons = icons;
         Size = new Vector2(540, 600);
+        drawnSize = Size.Value * ImGuiHelpers.GlobalScale;
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(380, 240) };
     }
@@ -51,16 +56,28 @@ internal sealed class PlannerWindow : Window
         if (next.Variant is { } variant) variants[seen.RowId] = variant;
     }
 
-    /// <summary>Opens next to the game's mission window; game coordinates are relative to the main viewport.</summary>
-    public void OpenBeside(Vector2 gamePosition)
+    /// <summary>Keeps the window beside the game's mission window, given in game coordinates (relative to the main viewport); null frees it.</summary>
+    public void Follow((Vector2 Position, Vector2 Size)? next) => gameWindow = next;
+
+    public override void PreDraw()
     {
-        Position = ImGuiHelpers.MainViewport.Pos + gamePosition;
-        PositionCondition = ImGuiCond.Appearing;
-        IsOpen = true;
+        if (gameWindow is not { } game)
+        {
+            Position = null;
+            return;
+        }
+
+        var viewport = ImGuiHelpers.MainViewport;
+        var right = viewport.Pos + game.Position + new Vector2(game.Size.X, 0);
+        Position = right.X + drawnSize.X <= viewport.Pos.X + viewport.Size.X
+            ? right
+            : viewport.Pos + game.Position - new Vector2(drawnSize.X, 0);
+        PositionCondition = ImGuiCond.Always;
     }
 
     public override void Draw()
     {
+        drawnSize = ImGui.GetWindowSize();
         if (squadron is null)
         {
             ImGui.TextWrapped("還沒有讀到小隊資料。請在遊戲中打開冒險者小隊的任務視窗，這裡會自動讀取小隊成員和任務需求。");
@@ -75,7 +92,11 @@ internal sealed class PlannerWindow : Window
         }
 
         var requirement = DrawRequirement(mission);
-        ImGui.Text($"小隊訓練值：{Format(squadron.Pool)}（上限 {squadron.Cap}）");
+        ImGui.Text("小隊訓練值：");
+        ImGui.SameLine(0, 0);
+        DrawStats(squadron.Pool);
+        ImGui.SameLine(0, 0);
+        ImGui.Text($"（上限 {squadron.Cap}）");
         ImGui.Separator();
 
         if (requirement is not null) DrawPlans(squadron, mission, requirement);
@@ -111,7 +132,11 @@ internal sealed class PlannerWindow : Window
 
         if (readNow && index is { } read)
         {
-            ImGui.Text($"本週需求：{Format(current.Variants[read].Required)}（從遊戲讀取）");
+            ImGui.Text("本週需求：");
+            ImGui.SameLine(0, 0);
+            DrawStats(current.Variants[read].Required);
+            ImGui.SameLine(0, 0);
+            ImGui.Text("（從遊戲讀取）");
         }
         else
         {
@@ -173,7 +198,7 @@ internal sealed class PlannerWindow : Window
         ImGui.Separator();
     }
 
-    private static void DrawPlan(Plan plan, Requirement requirement, string id)
+    private void DrawPlan(Plan plan, Requirement requirement, string id)
     {
         ImGui.TextColored(plan.SuccessPercent >= 100 ? ImGuiColors.HealerGreen : ImGuiColors.DalamudOrange, $"成功率 {plan.SuccessPercent}%");
         ImGui.SameLine(0, 16);
@@ -183,11 +208,7 @@ internal sealed class PlannerWindow : Window
         {
             if (table)
             {
-                ImGui.TableSetupColumn("出擊成員", ImGuiTableColumnFlags.WidthStretch);
-                ImGui.TableSetupColumn("職業");
-                ImGui.TableSetupColumn("等級");
-                foreach (var name in StatNames) ImGui.TableSetupColumn(name);
-                ImGui.TableHeadersRow();
+                SetupColumns(["出擊成員", "職業", "等級"], []);
 
                 foreach (var recruit in plan.Team) Row(recruit.Name, recruit.ClassJobName, recruit.Level.ToString(), recruit.Stats);
                 Row("成員合計", "", "", plan.TeamStats);
@@ -230,17 +251,12 @@ internal sealed class PlannerWindow : Window
         }
     }
 
-    private static void DrawRoster(Squadron current)
+    private void DrawRoster(Squadron current)
     {
         using var table = ImRaii.Table("##roster", 7, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit);
         if (!table) return;
 
-        ImGui.TableSetupColumn("小隊成員", ImGuiTableColumnFlags.WidthStretch);
-        ImGui.TableSetupColumn("職業");
-        ImGui.TableSetupColumn("等級");
-        foreach (var name in StatNames) ImGui.TableSetupColumn(name);
-        ImGui.TableSetupColumn("狀態");
-        ImGui.TableHeadersRow();
+        SetupColumns(["小隊成員", "職業", "等級"], ["狀態"]);
 
         foreach (var recruit in current.Recruits)
         {
@@ -251,7 +267,48 @@ internal sealed class PlannerWindow : Window
         }
     }
 
+    /// <summary>Sets up the text columns around the three stat columns and draws a header row with the stat icons.</summary>
+    private void SetupColumns(string[] leading, string[] trailing)
+    {
+        for (var i = 0; i < leading.Length; i++) ImGui.TableSetupColumn(leading[i], i == 0 ? ImGuiTableColumnFlags.WidthStretch : ImGuiTableColumnFlags.None);
+        foreach (var name in StatIcons.Names) ImGui.TableSetupColumn(name);
+        foreach (var name in trailing) ImGui.TableSetupColumn(name);
+
+        ImGui.TableNextRow(ImGuiTableRowFlags.Headers);
+        foreach (var name in leading)
+        {
+            ImGui.TableNextColumn();
+            ImGui.TableHeader(name);
+        }
+
+        for (var i = 0; i < Stats.Count; i++)
+        {
+            ImGui.TableNextColumn();
+            var cell = ImGui.GetCursorPos();
+            ImGui.TableHeader($"##{StatIcons.Names[i]}");
+            ImGui.SetCursorPos(cell);
+            icons.Draw(i);
+        }
+
+        foreach (var name in trailing)
+        {
+            ImGui.TableNextColumn();
+            ImGui.TableHeader(name);
+        }
+    }
+
+    private void DrawStats(Stats stats)
+    {
+        for (var i = 0; i < Stats.Count; i++)
+        {
+            if (i > 0) ImGui.SameLine();
+            icons.Draw(i);
+            ImGui.SameLine(0, ImGui.GetStyle().ItemInnerSpacing.X);
+            ImGui.Text(stats[i].ToString());
+        }
+    }
+
     private static string TrainingSummary(Plan plan) => plan.TrainingCount == 0 ? "不需要訓練" : $"需要訓練 {plan.TrainingCount} 次";
 
-    private static string Format(Stats stats) => $"體能 {stats.Physical}　心智 {stats.Mental}　戰術 {stats.Tactical}";
+    private static string Format(Stats stats) => $"{StatIcons.Names[0]} {stats.Physical}　{StatIcons.Names[1]} {stats.Mental}　{StatIcons.Names[2]} {stats.Tactical}";
 }
