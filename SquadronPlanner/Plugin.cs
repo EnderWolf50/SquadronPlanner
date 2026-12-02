@@ -39,7 +39,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         var sheets = SheetData.Load(data.Excel);
         reader = new GameReader(sheets, gameGui, log);
-        window = new PlannerWindow(sheets, new StatIcons(textures));
+        window = new PlannerWindow(sheets, new StatIcons(textures), log);
         windows.AddWindow(window);
 
         pluginInterface.UiBuilder.Draw += windows.Draw;

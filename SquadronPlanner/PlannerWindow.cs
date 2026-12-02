@@ -6,6 +6,7 @@ using Dalamud.Interface.Colors;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using Dalamud.Interface.Windowing;
+using Dalamud.Plugin.Services;
 using SquadronPlanner.Domain;
 
 namespace SquadronPlanner;
@@ -16,6 +17,7 @@ internal sealed class PlannerWindow : Window
 
     private readonly SheetData sheets;
     private readonly StatIcons icons;
+    private readonly IPluginLog log;
 
     private Squadron? squadron;
     private Reading reading;
@@ -25,16 +27,20 @@ internal sealed class PlannerWindow : Window
     // A week's requirement per mission, read from the game or picked by hand, so a later failed read keeps it.
     private readonly Dictionary<uint, int> variants = [];
 
-    private (Squadron, Mission, Requirement)? solvedFor;
+    private (Squadron, Mission, Requirement, Affinity)? solvedFor;
     private IReadOnlyList<Plan> plans = [];
+
+    // Teams whose computed totals differed from the game's 目前戰力, logged once each.
+    private readonly HashSet<string> loggedMismatches = [];
 
     private (Vector2 Position, Vector2 Size)? gameWindow;
     private Vector2 drawnSize;
 
-    public PlannerWindow(SheetData sheets, StatIcons icons) : base("冒險者小隊計算機###SquadronPlanner")
+    public PlannerWindow(SheetData sheets, StatIcons icons, IPluginLog log) : base("冒險者小隊計算機###SquadronPlanner")
     {
         this.sheets = sheets;
         this.icons = icons;
+        this.log = log;
         Size = new Vector2(540, 600);
         drawnSize = Size.Value * ImGuiHelpers.GlobalScale;
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -92,6 +98,7 @@ internal sealed class PlannerWindow : Window
         }
 
         var requirement = DrawRequirement(mission);
+        var affinity = DrawAffinity(mission);
         ImGui.Text("小隊訓練值：");
         ImGui.SameLine(0, 0);
         DrawStats(squadron.Pool);
@@ -99,12 +106,13 @@ internal sealed class PlannerWindow : Window
         ImGui.Text($"（上限 {squadron.Cap}）");
         ImGui.Separator();
 
-        if (requirement is not null) DrawPlans(squadron, mission, requirement);
+        if (requirement is not null) DrawPlans(squadron, mission, requirement, affinity);
+        DrawGameCheck(squadron, mission, affinity);
 
         if (ImGui.CollapsingHeader("小隊成員")) DrawRoster(squadron);
         ImGui.Spacing();
         ImGui.PushTextWrapPos();
-        ImGui.TextDisabled("未計入吉兆、任務指定種族或職業的加成，以及訓練期間的升級。這些只會讓實際數值更高，所以照這裡的安排只會更保險。");
+        ImGui.TextDisabled("吉兆和隨機獎勵照遊戲資料計算。未計入訓練期間的升級，升級只會讓實際數值更高，所以照這裡的安排只會更保險。");
         ImGui.PopTextWrapPos();
     }
 
@@ -161,12 +169,21 @@ internal sealed class PlannerWindow : Window
         return variants.TryGetValue(current.RowId, out var chosen) ? current.Variants[chosen] : null;
     }
 
-    private void DrawPlans(Squadron current, Mission currentMission, Requirement requirement)
+    /// <summary>The affinity the game shows for this mission; none for a mission picked by hand, which never overstates the team.</summary>
+    private Affinity DrawAffinity(Mission current)
     {
-        var key = (current, currentMission, requirement);
+        if (reading.Mission != current || reading.Affinity is not { } affinity) return Affinity.None;
+
+        ImGui.Text($"隨機獎勵：{(affinity.Targets.Count == 0 ? "無" : string.Join("、", affinity.Targets.Select(t => t.Name)))}");
+        return affinity;
+    }
+
+    private void DrawPlans(Squadron current, Mission currentMission, Requirement requirement, Affinity affinity)
+    {
+        var key = (current, currentMission, requirement, affinity);
         if (solvedFor != key)
         {
-            plans = Solver.Solve(current, currentMission, requirement, sheets.Regimens, Affinity.None);
+            plans = Solver.Solve(current, currentMission, requirement, sheets.Regimens, affinity);
             solvedFor = key;
         }
 
@@ -204,13 +221,19 @@ internal sealed class PlannerWindow : Window
         ImGui.SameLine(0, 16);
         ImGui.Text(TrainingSummary(plan));
 
-        using (var table = ImRaii.Table($"##team{id}", 6, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingFixedFit))
+        using (var table = ImRaii.Table($"##team{id}", 7, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingFixedFit))
         {
             if (table)
             {
-                SetupColumns(["出擊成員", "職業", "等級"], []);
+                SetupColumns(["出擊成員", "職業", "等級"], ["吉兆"]);
 
-                foreach (var recruit in plan.Team.Recruits) Row(recruit.Name, recruit.ClassJobName, recruit.Level.ToString(), recruit.Stats);
+                foreach (var member in plan.Team.Members)
+                {
+                    Row(member.Recruit.Name, member.Recruit.ClassJobName, member.Recruit.Level.ToString(), member.Effective);
+                    ImGui.TableNextColumn();
+                    DrawChemistry(member);
+                }
+
                 Row("成員合計", "", "", plan.Team.Total);
                 Row(plan.TrainingCount > 0 ? "訓練後的小隊訓練值" : "小隊訓練值", "", "", plan.TargetPool);
 
@@ -235,6 +258,51 @@ internal sealed class PlannerWindow : Window
         for (var i = 0; i < plan.Training.Count; i++) ImGui.BulletText($"{i + 1}. {plan.Training[i].Name}");
     }
 
+    private static void DrawChemistry(TeamMember member)
+    {
+        if (member.Recruit.Chemistry is not { } chemistry) return;
+
+        var text = ChemistryText(chemistry, member.Percent) + (member.ByAffinity ? "（隨機獎勵）" : "");
+        var active = member.State == ChemistryState.Active;
+        ImGui.TextColored(active ? ImGuiColors.HealerGreen : ImGuiColors.DalamudGrey, text);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(active ? "吉兆生效，已計入數值" : "吉兆條件未達成，未計入數值");
+    }
+
+    private static string ChemistryText(Chemistry chemistry, int percent) =>
+        $"{(chemistry.WholeTeam ? "全員" : "")}{StatIcons.Names[(int)chemistry.Stat]}＋{percent}%";
+
+    /// <summary>
+    /// While the game's member list has four recruits picked, their totals as computed here next to the window's
+    /// 目前戰力, so a wrong chemistry or affinity reading shows at once.
+    /// </summary>
+    private void DrawGameCheck(Squadron current, Mission currentMission, Affinity affinity)
+    {
+        if (reading.Mission != currentMission || reading.List is not { } list || reading.CurrentTotals is not { } shown) return;
+
+        var picked = list.Selected.ToList();
+        if (picked.Count != Solver.TeamSize) return;
+
+        var team = picked.Select(row => current.Recruits.FirstOrDefault(r => r.Name == row.Name)).ToList();
+        if (team.Any(r => r is null)) return;
+
+        var totals = TeamStats.Of(team!, currentMission, affinity).Total + current.Pool;
+        ImGui.PushTextWrapPos();
+        if (totals == shown)
+        {
+            ImGui.TextColored(ImGuiColors.HealerGreen, $"遊戲中選擇的四人：計算結果 {totals} 與遊戲的目前戰力相符。");
+        }
+        else
+        {
+            ImGui.TextColored(ImGuiColors.DalamudOrange, $"遊戲中選擇的四人：計算結果 {totals}，遊戲的目前戰力 {shown}，兩者不符。");
+            var names = string.Join("、", picked.Select(r => r.Name));
+            if (loggedMismatches.Add($"{names} {totals} {shown}"))
+                log.Warning($"Computed totals {totals} differ from the game's 目前戰力 {shown} for {names} (pool {current.Pool}, affinity [{string.Join(", ", affinity.Targets.Select(t => t.Name))}])");
+        }
+
+        ImGui.PopTextWrapPos();
+        ImGui.Separator();
+    }
+
     private static void Row(string name, string classJob, string level, Stats stats)
     {
         ImGui.TableNextRow();
@@ -253,14 +321,16 @@ internal sealed class PlannerWindow : Window
 
     private void DrawRoster(Squadron current)
     {
-        using var table = ImRaii.Table("##roster", 7, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit);
+        using var table = ImRaii.Table("##roster", 8, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit);
         if (!table) return;
 
-        SetupColumns(["小隊成員", "職業", "等級"], ["狀態"]);
+        SetupColumns(["小隊成員", "職業", "等級"], ["吉兆", "狀態"]);
 
         foreach (var recruit in current.Recruits)
         {
             Row(recruit.Name, recruit.ClassJobName, recruit.Level.ToString(), recruit.Stats);
+            ImGui.TableNextColumn();
+            if (recruit.Chemistry is { } chemistry) ImGui.Text(ChemistryText(chemistry, chemistry.Percent));
             ImGui.TableNextColumn();
             if (recruit.Busy) ImGui.TextColored(ImGuiColors.DalamudGrey, "出任務或訓練中");
             else ImGui.Text("可出擊");

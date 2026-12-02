@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
@@ -6,32 +7,99 @@ using FFXIVClientStructs.FFXIV.Client.System.String;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Text.ReadOnly;
 using SquadronPlanner.Domain;
+using ValueType = FFXIVClientStructs.FFXIV.Component.GUI.ValueType;
 
 namespace SquadronPlanner;
 
-/// <summary>What one look at the game gave. Any part can be missing; the window falls back to pickers for those.</summary>
-internal readonly record struct Reading(Squadron? Squadron, Mission? Mission, int? Variant, Stats? Shown);
+/// <summary>
+/// What one look at the game gave. Any part can be missing; the window falls back to pickers for those. A missing
+/// affinity counts as none, which never overstates the team. <see cref="CurrentTotals"/> is the window's 目前戰力.
+/// </summary>
+internal readonly record struct Reading(Squadron? Squadron, Mission? Mission, int? Variant, Stats? Shown, Affinity? Affinity, Stats? CurrentTotals, MemberList? List);
+
+/// <summary>One row of the squadron member list (<c>GcArmyMemberList</c>): the recruit's name and whether it is picked for the mission.</summary>
+internal readonly record struct MemberListRow(int Index, string Name, bool Selected, int State);
+
+internal sealed record MemberList(IReadOnlyList<MemberListRow> Rows)
+{
+    public IEnumerable<MemberListRow> Selected => Rows.Where(r => r.Selected);
+}
 
 /// <summary>Turns raw game memory into domain values. Every pointer and count is checked here and nowhere else.</summary>
 internal sealed unsafe class GameReader(SheetData sheets, IGameGui gameGui, IPluginLog log)
 {
     public const string AddonName = "GcArmyExpedition";
+    public const string MemberListName = "GcArmyMemberList";
 
     // Not named in ClientStructs: Squadronista reads the selected GcArmyExpedition row id here (Utils.SelectedMission).
     private const int SelectedMissionOffset = 6536;
 
-    // The required-attributes block of the mission window and the P/M/T components inside it, by Squadronista's
-    // TryReadRequiredAttributesFromUld: root NodeList[16], then the components with NodeId 2, 4 and 6.
-    private const int RequirementContainerIndex = 16;
+    // Unnamed in ClientStructs: the 0-based tier (0..4) of GcArmyMember.ActiveTrait, after ActiveTraitCond at 0x20.
+    // From SquadronScribe's probe on the global client.
+    private const int ChemistryTierOffset = 0x21;
+
+    // Root nodes of the mission window, from /squadron debug on the Taiwan client: the requirement block and the
+    // current team's totals (目前戰力) each hold P/M/T components with NodeId 2, 4 and 6; the affinity (隨機獎勵)
+    // names sit in text nodes 27-29.
+    private const uint RequirementNodeId = 40, CurrentTotalsNodeId = 43;
     private const uint PhysicalNodeId = 2, MentalNodeId = 4, TacticalNodeId = 6;
+    private static readonly uint[] AffinityNodeIds = [27, 28, 29];
+
+    // GcArmyMemberList AtkValues, per LlamaLibrary's RemoteWindows/GcArmyMemberList.cs and Erisen8974's squadron.lua:
+    // row i has its state at 5 + 15i (bit 1 set when picked) and its name at 6 + 15i.
+    private const int MemberListRows = 8, MemberRowStride = 15, MemberStateIndex = 5, MemberNameIndex = 6, SelectedBit = 2;
 
     private const int MaxRequirement = 9999;
 
+    private readonly HashSet<(uint, byte)> loggedTiers = [];
+
     public Reading Read(AtkUnitBase* addon)
     {
-        var shown = ReadShownRequirement(addon);
+        var shown = ReadStats(addon, RequirementNodeId);
         var (mission, variant) = Mission.Identify(MissionCandidates(), shown);
-        return new Reading(ReadSquadron(), mission, variant, shown);
+        return new Reading(ReadSquadron(), mission, variant, shown, ReadAffinity(addon), ReadStats(addon, CurrentTotalsNodeId), ReadMemberList());
+    }
+
+    /// <summary>The visible, set-up addon of this name, or null.</summary>
+    public AtkUnitBase* Ready(string name)
+    {
+        var addon = gameGui.GetAddonByName(name);
+        if (addon.IsNull) return null;
+        var unit = (AtkUnitBase*)addon.Address;
+        return unit->IsVisible && unit->IsReady ? unit : null;
+    }
+
+    /// <summary>The member list's rows while it is open, or null.</summary>
+    public MemberList? ReadMemberList()
+    {
+        var addon = Ready(MemberListName);
+        if (addon == null || addon->AtkValues == null) return null;
+
+        var rows = new List<MemberListRow>();
+        for (var i = 0; i < MemberListRows; i++)
+        {
+            var nameIndex = MemberNameIndex + MemberRowStride * i;
+            if (nameIndex >= addon->AtkValuesCount) break;
+            if (IntValue(addon->AtkValues[MemberStateIndex + MemberRowStride * i]) is not { } state) continue;
+            if (StringValue(addon->AtkValues[nameIndex]) is not { Length: > 0 } name) continue;
+            rows.Add(new MemberListRow(i, name, (state & SelectedBit) != 0, state));
+        }
+
+        return new MemberList(rows);
+    }
+
+    private static int? IntValue(in AtkValue value) => value.Type switch
+    {
+        ValueType.Int => value.Int,
+        ValueType.UInt => (int)value.UInt,
+        _ => null,
+    };
+
+    private static string? StringValue(in AtkValue value)
+    {
+        var type = value.Type & ValueType.TypeMask;
+        if ((type != ValueType.String && type != ValueType.String8) || !value.String.HasValue) return null;
+        return new ReadOnlySeStringSpan(value.String.AsSpan()).ExtractText().Trim();
     }
 
     public AtkUnitBase* OpenAddon()
@@ -49,14 +117,49 @@ internal sealed unsafe class GameReader(SheetData sheets, IGameGui gameGui, IPlu
         if (sheets.Cap(data->Progress) is not { } cap) return null;
 
         var recruits = new List<Recruit>();
-        foreach (ref readonly var member in data->Members)
+        foreach (var member in data->Members)
         {
             if (member.ENpcResidentId == 0) continue;
             var busy = (member.Flags & (GcArmyMemberFlag.OnSquadronMission | GcArmyMemberFlag.InTraining)) != 0;
-            recruits.Add(sheets.ToRecruit(member.ENpcResidentId, member.Race, member.ClassJob, member.Level, null, busy));
+            recruits.Add(sheets.ToRecruit(member.ENpcResidentId, member.Race, member.ClassJob, member.Level, ReadChemistry(member), busy));
         }
 
         return new Squadron(recruits, new Stats(data->BonusPhysical, data->BonusMental, data->BonusTactical), cap);
+    }
+
+    private Chemistry? ReadChemistry(GcArmyMember member)
+    {
+        var tier = ChemistryTier(member);
+        if (member.ActiveTrait != 0 && tier >= SheetData.ChemistryTiers && loggedTiers.Add((member.ENpcResidentId, tier)))
+            log.Warning($"Recruit {member.ENpcResidentId} has chemistry tier byte {tier}, outside 0..{SheetData.ChemistryTiers - 1}; counting no chemistry for it");
+        return sheets.Chemistry(member.ActiveTrait, member.ActiveTraitCond, tier);
+    }
+
+    private static byte ChemistryTier(GcArmyMember member) => ((byte*)&member)[ChemistryTierOffset];
+
+    private Affinity? ReadAffinity(AtkUnitBase* addon)
+    {
+        if (addon == null || !addon->IsVisible) return null;
+
+        var targets = new List<AffinityTarget>();
+        foreach (var nodeId in AffinityNodeIds)
+        {
+            var node = FindNode(ref addon->UldManager, nodeId);
+            if (node == null || node->Type != NodeType.Text || !Visible(node)) continue;
+            if (sheets.AffinityTarget(Text(ref ((AtkTextNode*)node)->NodeText).Trim()) is { } target) targets.Add(target);
+        }
+
+        return new Affinity(targets);
+    }
+
+    private static bool Visible(AtkResNode* node)
+    {
+        for (var depth = 0; node != null && depth < 16; node = node->ParentNode, depth++)
+        {
+            if (!node->IsVisible()) return false;
+        }
+
+        return true;
     }
 
     private List<Mission> MissionCandidates()
@@ -89,14 +192,12 @@ internal sealed unsafe class GameReader(SheetData sheets, IGameGui gameGui, IPlu
         return Text(ref data->MissionInfo[row].Name);
     }
 
-    private static Stats? ReadShownRequirement(AtkUnitBase* addon)
+    /// <summary>The physical, mental and tactical numbers of a stats block at the mission window's root.</summary>
+    private static Stats? ReadStats(AtkUnitBase* addon, uint containerNodeId)
     {
         if (addon == null || !addon->IsVisible) return null;
 
-        ref var root = ref addon->UldManager;
-        if (root.NodeList == null || root.NodeListCount <= RequirementContainerIndex) return null;
-
-        var container = Component(root.NodeList[RequirementContainerIndex]);
+        var container = Component(FindNode(ref addon->UldManager, containerNodeId));
         if (container == null) return null;
 
         int? Shown(uint nodeId) => FirstNumber(Component(FindNode(ref container->UldManager, nodeId)));
@@ -167,9 +268,16 @@ internal sealed unsafe class GameReader(SheetData sheets, IGameGui gameGui, IPlu
         var reading = Read(OpenAddon());
         log.Info($"[debug] shown requirement {reading.Shown?.ToString() ?? "unread"}; identified row {reading.Mission?.RowId} '{reading.Mission?.Name}' variant {reading.Variant}");
         log.Info($"[debug] squadron {(reading.Squadron is { } s ? $"pool {s.Pool} cap {s.Cap}, {s.Recruits.Count} recruits" : "unread")}");
-        if (reading.Squadron is { } squadron)
+        LogMembers();
+        log.Info($"[debug] affinity {(reading.Affinity is { } a ? $"[{string.Join(", ", a.Targets.Select(t => $"{t.Facet} {t.Id} {t.Name}"))}]" : "unread")}; current totals {reading.CurrentTotals?.ToString() ?? "unread"}");
+        if (reading.List is { } list)
         {
-            foreach (var r in squadron.Recruits) log.Info($"[debug]   {r.Name} {r.ClassJobName} lv{r.Level} {r.Stats}{(r.Busy ? " busy" : "")}");
+            log.Info($"[debug] {MemberListName} open, {list.Rows.Count} rows");
+            foreach (var row in list.Rows) log.Info($"[debug]   row {row.Index} '{row.Name}' state {row.State}{(row.Selected ? " selected" : "")}");
+        }
+        else
+        {
+            log.Info($"[debug] {MemberListName} is not open");
         }
 
         if (addon.IsNull)
@@ -183,6 +291,20 @@ internal sealed unsafe class GameReader(SheetData sheets, IGameGui gameGui, IPlu
 
         var unit = (AtkUnitBase*)addon.Address;
         LogTextNodes(ref unit->UldManager, "root", 0);
+    }
+
+    private void LogMembers()
+    {
+        var manager = GcArmyManager.Instance();
+        if (manager == null || manager->Data == null) return;
+
+        foreach (var member in manager->Data->Members)
+        {
+            if (member.ENpcResidentId == 0) continue;
+            var r = sheets.ToRecruit(member.ENpcResidentId, member.Race, member.ClassJob, member.Level, ReadChemistry(member), false);
+            var chemistry = r.Chemistry is { } c ? $"{c.Stat} {c.Percent}%{(c.WholeTeam ? " team" : "")} when {c.Trigger}" : "none";
+            log.Info($"[debug]   {r.Name} race {member.Race} {r.ClassJobName} lv{r.Level} {r.Stats} flags {member.Flags} trait {member.ActiveTrait} cond {member.ActiveTraitCond} tier byte {ChemistryTier(member)} -> chemistry {chemistry}");
+        }
     }
 
     private void LogTextNodes(ref AtkUldManager uld, string path, int depth)
