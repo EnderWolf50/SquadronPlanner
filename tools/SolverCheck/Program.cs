@@ -90,6 +90,11 @@ internal static class Checks
         Check("GcArmyProgress: caps 120/200/280/400 at progress 0/8/12/15, 400 at 19",
             sheets.Cap(0) == 120 && sheets.Cap(8) == 200 && sheets.Cap(12) == 280 && sheets.Cap(15) == 400 && sheets.Cap(19) == 400);
 
+        var strongest = sheets.ClassJobIds.Max(cj => sheets.MemberStats(cj, Recruit.MaxLevel)!.Value.Sum);
+        var beyondReach = sheets.Missions.Where(m => m.Variants.All(v => v.Required.Sum > 4 * strongest + Cap400)).Select(m => m.RowId).ToList();
+        Check("GcArmyExpedition: only the nine level-50 Priority missions (rows 25-33) need more than four level-60 recruits and a full 400 pool, so they need chemistry for 100%",
+            beyondReach.SequenceEqual(Enumerable.Range(25, 9).Select(i => (uint)i)), $"strongest level-60 class sum {strongest}, rows {string.Join(",", beyondReach)}");
+
         var escort = sheets.Mission(5)!;
         Check("FindVariant: row 5 showing 305/210/130 is variant 2", escort.FindVariant(new Stats(305, 210, 130)) == 2);
         Check("FindVariant: numbers of no variant match nothing", escort.FindVariant(new Stats(1, 2, 3)) is null);
