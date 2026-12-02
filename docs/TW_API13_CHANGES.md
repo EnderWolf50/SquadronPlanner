@@ -59,7 +59,7 @@ dotnet run --project tools/SolverCheck -c Release
 
 Last verified 2026-12-02 at the commit that adds the unique-outfit marker: the build has no warnings, and `SquadronPlanner/bin/Release/SquadronPlanner/latest.zip` holds `DalamudApiLevel` 13, `InternalName` SquadronPlanner and `AssemblyVersion` 0.1.0.0. `tools/SolverCheck` passes all 79 checks; a solve for 8 recruits at cap 400, chemistry counted, took a median of 1.7 ms warm and 8.6 ms on its first call, JIT included.
 
-Not published: the plugin has no entry in the home repo's `plugins.json` or `repo.json`, and no GitHub repository yet.
+Published 2026-12-02 as 0.1.0.1 (`twPatch` 1 in the home repo's `plugins.json`) from `f941c2a`: release `api13-v0.1.0.1` of `EnderWolf50/SquadronPlanner`, listed in the home repo's `repo.json`. It was published before the chemistry, one-click and unique-outfit features were checked in game (see Runtime verification).
 
 ## Runtime verification
 
