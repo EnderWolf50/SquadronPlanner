@@ -219,10 +219,10 @@ internal static class Checks
                 && Replay(squadron.Pool, best.Training, Cap400) == best.TargetPool && best.Met == Met.Of(best.Totals, requirement.Required);
             Check($"EndToEnd ({label}): the plan is four ready recruits whose stats plus the trained pool give its totals", valid);
 
-            var (bruteSuccess, bruteCount) = BruteBest(squadron, mission, requirement, sheets.Regimens);
-            Check($"EndToEnd ({label}): best success and training count equal the brute force over every team and every sequence up to {BruteDepth}",
-                best.SuccessPercent == bruteSuccess && best.TrainingCount == bruteCount && best.TrainingCount <= BruteDepth,
-                $"solver {best.SuccessPercent}%/{best.TrainingCount}, brute {bruteSuccess}%/{bruteCount}");
+            var (bruteSuccess, bruteShortfall, bruteCount) = BruteBest(squadron, mission, requirement, sheets.Regimens);
+            Check($"EndToEnd ({label}): best success, shortfall and training count equal the brute force over every team and every sequence up to {BruteDepth}",
+                best.SuccessPercent == bruteSuccess && best.Shortfall == bruteShortfall && best.TrainingCount == bruteCount && best.TrainingCount <= BruteDepth,
+                $"solver {best.SuccessPercent}%/short {best.Shortfall}/{best.TrainingCount}, brute {bruteSuccess}%/short {bruteShortfall}/{bruteCount}");
 
             if (label == "full")
             {
@@ -290,11 +290,11 @@ internal static class Checks
         return best;
     }
 
-    private static (int Success, int Count) BruteBest(Squadron squadron, Mission mission, Requirement requirement, IReadOnlyList<Regimen> regimens)
+    private static (int Success, int Shortfall, int Count) BruteBest(Squadron squadron, Mission mission, Requirement requirement, IReadOnlyList<Regimen> regimens)
     {
         var pools = BruteForce(squadron.Pool, squadron.Cap, regimens);
         var ready = squadron.Recruits.Where(r => !r.Busy).ToArray();
-        (int Success, int Count) best = (-1, int.MaxValue);
+        (int Success, int Shortfall, int Count) best = (-1, int.MaxValue, int.MaxValue);
         for (var a = 0; a < ready.Length; a++)
         for (var b = a + 1; b < ready.Length; b++)
         for (var c = b + 1; c < ready.Length; c++)
@@ -306,7 +306,8 @@ internal static class Checks
             foreach (var (pool, count) in pools)
             {
                 var success = mission.SuccessPercent(requirement, Met.Of(stats + pool, requirement.Required));
-                if (success > best.Success || (success == best.Success && count < best.Count)) best = (success, count);
+                var shortfall = Plan.ShortfallOf(stats + pool, requirement.Required);
+                if ((success, -shortfall, -count).CompareTo((best.Success, -best.Shortfall, -best.Count)) > 0) best = (success, shortfall, count);
             }
         }
 

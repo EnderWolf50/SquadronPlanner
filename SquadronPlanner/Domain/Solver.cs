@@ -26,7 +26,7 @@ public static class Solver
             {
                 var totals = teamStats + node.Pool;
                 var met = Met.Of(totals, requirement.Required);
-                var plan = new Plan(team, teamStats, node.Pool, node.Path, totals, met, mission.SuccessPercent(requirement, met), (totals - requirement.Required).Sum);
+                var plan = new Plan(team, teamStats, node.Pool, node.Path, totals, requirement.Required, met, mission.SuccessPercent(requirement, met), (totals - requirement.Required).Sum);
                 if (best is null || Rank(plan, best) < 0) best = plan;
             }
 
@@ -38,13 +38,15 @@ public static class Solver
     }
 
     /// <summary>
-    /// Higher success first, then fewer training sessions, then teams that waste less mission EXP
+    /// Higher success first, then the smaller shortfall, so a plan no team can finish lands as close as chemistry
+    /// can carry it, then fewer training sessions, then teams that waste less mission EXP
     /// (more recruits below the level cap, lower total level), then the larger margin over the requirement.
     /// </summary>
     public static int Rank(Plan a, Plan b)
     {
         int order;
         if ((order = b.SuccessPercent.CompareTo(a.SuccessPercent)) != 0) return order;
+        if ((order = a.Shortfall.CompareTo(b.Shortfall)) != 0) return order;
         if ((order = a.TrainingCount.CompareTo(b.TrainingCount)) != 0) return order;
         if ((order = b.RecruitsBelowMaxLevel.CompareTo(a.RecruitsBelowMaxLevel)) != 0) return order;
         if ((order = a.TotalLevel.CompareTo(b.TotalLevel)) != 0) return order;

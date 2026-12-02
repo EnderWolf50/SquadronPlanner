@@ -117,10 +117,21 @@ public sealed record Plan(
     Stats TargetPool,
     IReadOnlyList<Regimen> Training,
     Stats Totals,
+    Stats Required,
     Met Met,
     int SuccessPercent,
     int Slack)
 {
+    /// <summary>How far the totals fall short, summed over the unmet stats. Zero when all three are met.</summary>
+    public int Shortfall => ShortfallOf(Totals, Required);
+
+    public static int ShortfallOf(Stats totals, Stats required)
+    {
+        var sum = 0;
+        for (var i = 0; i < Stats.Count; i++) sum += Math.Max(0, required[i] - totals[i]);
+        return sum;
+    }
+
     public int TrainingCount => Training.Count;
 
     public int RecruitsBelowMaxLevel => Team.Count(r => r.Level < Recruit.MaxLevel);
