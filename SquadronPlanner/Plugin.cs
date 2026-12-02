@@ -1,0 +1,132 @@
+using System;
+using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
+using Dalamud.Game.Command;
+using Dalamud.Interface.Windowing;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Component.GUI;
+using SquadronPlanner.Domain;
+
+namespace SquadronPlanner;
+
+public sealed unsafe class Plugin : IDalamudPlugin
+{
+    private const string Command = "/squadron";
+
+    // The mission window updates every frame; the squadron and the selection change only on a click.
+    private const long ReadIntervalMs = 250;
+
+    private readonly IDalamudPluginInterface pluginInterface;
+    private readonly ICommandManager commands;
+    private readonly IAddonLifecycle lifecycle;
+    private readonly IPluginLog log;
+    private readonly GameReader reader;
+    private readonly PlannerWindow window;
+    private readonly WindowSystem windows = new("SquadronPlanner");
+
+    private long nextRead;
+    private bool placePending;
+    private bool readFailureLogged;
+
+    public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IAddonLifecycle lifecycle, IDataManager data, IGameGui gameGui, IPluginLog log)
+    {
+        this.pluginInterface = pluginInterface;
+        this.commands = commands;
+        this.lifecycle = lifecycle;
+        this.log = log;
+
+        var sheets = SheetData.Load(data.Excel);
+        reader = new GameReader(sheets, gameGui, log);
+        window = new PlannerWindow(sheets);
+        windows.AddWindow(window);
+
+        pluginInterface.UiBuilder.Draw += windows.Draw;
+        pluginInterface.UiBuilder.OpenMainUi += ToggleWindow;
+        commands.AddHandler(Command, new CommandInfo(OnCommand)
+        {
+            HelpMessage = "開關冒險者小隊計算機；/squadron debug 把讀到的任務資料寫進 dalamud.log",
+        });
+
+        lifecycle.RegisterListener(AddonEvent.PostSetup, GameReader.AddonName, OnSetup);
+        lifecycle.RegisterListener(AddonEvent.PostRefresh, GameReader.AddonName, OnRefresh);
+        lifecycle.RegisterListener(AddonEvent.PostUpdate, GameReader.AddonName, OnUpdate);
+        lifecycle.RegisterListener(AddonEvent.PreFinalize, GameReader.AddonName, OnFinalize);
+    }
+
+    public void Dispose()
+    {
+        lifecycle.UnregisterListener(OnSetup, OnRefresh, OnUpdate, OnFinalize);
+        commands.RemoveHandler(Command);
+        pluginInterface.UiBuilder.OpenMainUi -= ToggleWindow;
+        pluginInterface.UiBuilder.Draw -= windows.Draw;
+        windows.RemoveAllWindows();
+    }
+
+    private void OnCommand(string command, string args)
+    {
+        if (args.Trim().Equals("debug", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                reader.LogDebug();
+            }
+            catch (Exception e)
+            {
+                log.Error(e, "[debug] reading the mission window failed");
+            }
+
+            return;
+        }
+
+        ToggleWindow();
+    }
+
+    private void ToggleWindow()
+    {
+        if (!window.IsOpen) Read(reader.OpenAddon());
+        window.Toggle();
+    }
+
+    private void OnSetup(AddonEvent type, AddonArgs args)
+    {
+        placePending = true;
+        Read((AtkUnitBase*)args.Addon.Address);
+    }
+
+    private void OnRefresh(AddonEvent type, AddonArgs args) => Read((AtkUnitBase*)args.Addon.Address);
+
+    private void OnUpdate(AddonEvent type, AddonArgs args)
+    {
+        // Placed on the first update rather than at PostSetup, where the addon may not have its final position yet.
+        if (placePending && args.Addon.IsVisible)
+        {
+            placePending = false;
+            window.OpenBeside(args.Addon.Position + new System.Numerics.Vector2(args.Addon.ScaledWidth, 0));
+        }
+
+        if (Environment.TickCount64 >= nextRead) Read((AtkUnitBase*)args.Addon.Address);
+    }
+
+    private void OnFinalize(AddonEvent type, AddonArgs args)
+    {
+        placePending = false;
+        window.IsOpen = false;
+        window.Observe(default);
+    }
+
+    // A ClientStructs address that did not resolve on this client throws here; the window then works from pickers.
+    private void Read(AtkUnitBase* addon)
+    {
+        nextRead = Environment.TickCount64 + ReadIntervalMs;
+        try
+        {
+            window.Observe(reader.Read(addon));
+        }
+        catch (Exception e)
+        {
+            if (!readFailureLogged) log.Error(e, "Reading the squadron from the game failed");
+            readFailureLogged = true;
+        }
+    }
+}

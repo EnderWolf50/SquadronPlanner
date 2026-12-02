@@ -1,0 +1,9 @@
+{
+  "Author": "EnderWolf50",
+  "Name": "冒險者小隊計算機 Squadron Planner",
+  "Punchline": "冒險者小隊任務該派誰、還要訓練幾次 / Which four recruits to send and how many trainings a squadron mission needs",
+  "Description": "打開冒險者小隊的任務視窗時，自動讀取小隊成員、小隊訓練值和本週任務需求，列出成功率最高的四人組合、需要的訓練次數和訓練順序。不用再把數值打進網頁。\nReads your recruits, the squadron training pool and this week's mission requirement when the mission window opens, then lists the best team of four, how many training sessions it needs and in which order.\n\nChemistry, mission affinity and level-ups during training are not counted; each can only raise the real stats, so every plan is on the safe side.",
+  "Tags": [ "Squadron", "冒險者小隊", "Grand Company" ],
+  "RepoUrl": "https://github.com/EnderWolf50/SquadronPlanner",
+  "Changelog": ""
+}
