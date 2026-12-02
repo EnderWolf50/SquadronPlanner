@@ -56,7 +56,7 @@ dotnet build SquadronPlanner/SquadronPlanner.csproj -c Release
 dotnet run --project tools/SolverCheck -c Release
 ```
 
-Last verified 2026-12-02 at `df02fc2`: the build has no warnings, and `SquadronPlanner/bin/Release/SquadronPlanner/latest.zip` holds `DalamudApiLevel` 13, `InternalName` SquadronPlanner and `AssemblyVersion` 0.1.0.0. `tools/SolverCheck` passes all 45 checks; a solve for 8 recruits at cap 400 took a median of 1.6 to 2.0 ms warm and 8 to 13 ms on its first call, JIT included, over six runs.
+Last verified 2026-12-02 at `36f1690`: the build has no warnings, and `SquadronPlanner/bin/Release/SquadronPlanner/latest.zip` holds `DalamudApiLevel` 13, `InternalName` SquadronPlanner and `AssemblyVersion` 0.1.0.0. `tools/SolverCheck` passes all 77 checks; a solve for 8 recruits at cap 400, chemistry counted, took a median of 1.7 ms warm and 8.6 ms on its first call, JIT included.
 
 Not published: the plugin has no entry in the home repo's `plugins.json` or `repo.json`, and no GitHub repository yet.
 
