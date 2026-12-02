@@ -4,6 +4,8 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Lumina;
 using Lumina.Data;
+using Lumina.Excel;
+using Lumina.Excel.Sheets;
 using SquadronPlanner.Domain;
 
 // Dalamud's Lumina.dll carries assembly version 0.0.0.0, which Lumina.Excel's reference does not bind to on its own.
@@ -41,6 +43,11 @@ internal static class Checks
         Graph(sheets);
         Filling(sheets);
         Success(sheets);
+        ChemistrySheets(sheets, gameData.Excel);
+        Screenshot(sheets);
+        Triggers(sheets);
+        AffinityRule(sheets);
+        Ranking(sheets);
         EndToEnd(sheets);
 
         Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
@@ -185,6 +192,187 @@ internal static class Checks
         Check("Success: City Patrol (base 100) is 100% with nothing met", Percent(sheets.Mission(1)!, sheets.Mission(1)!.Variants[0], Stats.Zero) == 100);
     }
 
+    private static void ChemistrySheets(SheetData sheets, ExcelModule excel)
+    {
+        var traits = excel.GetSheet<GcArmyExpeditionTrait>();
+        string Row(uint id) => traits.GetRowOrDefault(id) is { } t
+            ? $"{id} '{t.Unknown0.ExtractText()}' {t.Unknown1},{t.Unknown2},{t.Unknown3},{t.Unknown4},{t.Unknown5} rate {t.Unknown6},{t.Unknown7},{t.Unknown8},{t.Unknown9},{t.Unknown10}"
+            : $"{id} missing";
+        int[] Percents(uint row) => Enumerable.Range(0, SheetData.ChemistryTiers).Select(tier => sheets.Chemistry(row, 1, tier)?.Percent ?? -1).ToArray();
+
+        uint[] selfRows = [1, 2, 3];
+        uint[] teamRows = [4, 5, 6];
+        Check("GcArmyExpeditionTrait: rows 1-3 give their owner physical/mental/tactical 10/10/15/15/20% by tier",
+            selfRows.Select((row, i) => sheets.Chemistry(row, 1, 0) is { WholeTeam: false } c && (int)c.Stat == i && Percents(row).SequenceEqual([10, 10, 15, 15, 20])).All(ok => ok),
+            string.Join("; ", selfRows.Select(Row)));
+        Check("GcArmyExpeditionTrait: rows 4-6 give the whole team physical/mental/tactical 3/3/3/3/5% by tier",
+            teamRows.Select((row, i) => sheets.Chemistry(row, 1, 0) is { WholeTeam: true } c && (int)c.Stat == i && Percents(row).SequenceEqual([3, 3, 3, 3, 5])).All(ok => ok),
+            string.Join("; ", teamRows.Select(Row)));
+        var statless = traits.Where(t => t.RowId > 6).Select(t => t.RowId).ToList();
+        Check("GcArmyExpeditionTrait: rows 7 and up change no stat",
+            statless.Count > 0 && statless.All(row => Enumerable.Range(0, SheetData.ChemistryTiers).All(tier => sheets.Chemistry(row, 1, tier) is null)),
+            $"{statless.Count} rows, {string.Join("; ", statless.Take(3).Select(Row))}");
+        Check("Chemistry: a tier outside 0..4 or an unknown condition counts nothing",
+            sheets.Chemistry(3, 1, -1) is null && sheets.Chemistry(3, 1, SheetData.ChemistryTiers) is null && sheets.Chemistry(3, 0, 0) is null && sheets.Chemistry(3, 27, 0) is null);
+
+        var conds = excel.GetSheet<GcArmyExpeditionTraitCond>();
+        var condRows = conds.Where(c => !c.Unknown0.IsEmpty).Select(c => c.RowId).Order().ToList();
+        Check("GcArmyExpeditionTraitCond: the trigger table covers exactly the sheet's rows", condRows.SequenceEqual(Trigger.ByCondRow.Keys.Order()),
+            $"sheet rows {string.Join(",", condRows)}");
+
+        var races = excel.GetSheet<Race>();
+        var classJobs = excel.GetSheet<ClassJob>();
+        var wrong = new List<string>();
+        foreach (var (row, trigger) in Trigger.ByCondRow)
+        {
+            if (trigger is not Trigger.With with) continue;
+            var text = conds.GetRow(row).Unknown0.ExtractText();
+            var name = with.Facet == Facet.Race ? races.GetRow(with.Id).Masculine.ExtractText() : classJobs.GetRow(with.Id).Name.ExtractText();
+            if (name.Length == 0 || !text.Contains(name)) wrong.Add($"{row} '{text}' vs {with.Facet} {with.Id} '{name}'");
+        }
+
+        Check("GcArmyExpeditionTraitCond: each race and class row (4-18) names the race or class its trigger checks",
+            wrong.Count == 0 && Trigger.ByCondRow.Values.OfType<Trigger.With>().Count() == 15, string.Join("; ", wrong));
+
+        string Cond(uint row) => conds.GetRow(row).Unknown0.ExtractText();
+        uint[] fixedRows = [1, 2, 3, 19, 20, 21, 22, 23, 24, 25, 26];
+        Check("GcArmyExpeditionTraitCond: rows 1-3 and 19-26 read as the trigger table assumes",
+            Cond(1).Contains("執行任務") && Cond(2).Contains("所需等級") && Cond(3).Contains("50") && Cond(19).Contains("同種族") && Cond(20).Contains("種族不同")
+            && Cond(21).Contains("同職業") && Cond(22).Contains("職業不同") && Cond(23).Contains("種族均不相同") && Cond(24).Contains("職業均不相同")
+            && Cond(25).Contains("同種族者有3人以上") && Cond(26).Contains("同職業者有3人以上"),
+            string.Join("; ", fixedRows.Select(r => $"{r} {Cond(r)}")));
+
+        var targets = sheets.AffinityTargets.Select(t => (t.Facet, t.Id)).ToArray();
+        (Facet, uint)[] expectedTargets =
+        [
+            (Facet.Race, 1), (Facet.Race, 2), (Facet.Race, 3), (Facet.Race, 4), (Facet.Race, 5), (Facet.Race, 6),
+            (Facet.ClassJob, 1), (Facet.ClassJob, 2), (Facet.ClassJob, 3), (Facet.ClassJob, 4), (Facet.ClassJob, 5),
+            (Facet.ClassJob, 6), (Facet.ClassJob, 7), (Facet.ClassJob, 26), (Facet.ClassJob, 29),
+        ];
+        Check("GcArmyExpeditionMemberBonus: affinity can name races 1-6 and the nine squadron classes", targets.SequenceEqual(expectedTargets),
+            string.Join(", ", sheets.AffinityTargets.Select(t => $"{t.Facet} {t.Id} {t.Name}")));
+        Check("Affinity: 精靈族, 格鬥士 and 貓魅族 resolve to race 2, class 2 and race 4",
+            sheets.AffinityTarget("精靈族") is { Facet: Facet.Race, Id: 2 } && sheets.AffinityTarget("格鬥士") is { Facet: Facet.ClassJob, Id: 2 }
+            && sheets.AffinityTarget("貓魅族") is { Facet: Facet.Race, Id: 4 } && sheets.AffinityTarget("不存在") is null);
+    }
+
+    private static Recruit Member(SheetData sheets, string name, uint race, uint classJob, int level, Chemistry? chemistry = null) =>
+        new(name, race, classJob, sheets.ClassJobName(classJob), level, sheets.MemberStats(classJob, level)!.Value, chemistry, false);
+
+    private static uint CondWith(Facet facet, uint id) => Trigger.ByCondRow.Single(kv => kv.Value == new Trigger.With(facet, id)).Key;
+
+    /// <summary>The user's in-game screenshot. Races are not in it, so each is picked outside the mission's affinity.</summary>
+    private static void Screenshot(SheetData sheets)
+    {
+        const uint archer = 5, conjurer = 6, marauder = 3, arcanist = 26;
+        Recruit[] team =
+        [
+            Member(sheets, "納納索米", 3, archer, 60, sheets.Chemistry(3, CondWith(Facet.ClassJob, marauder), 2)),
+            Member(sheets, "塞西莉", 1, conjurer, 60, sheets.Chemistry(9, 3, 0)),
+            Member(sheets, "哈斯塔爾烏雅", 5, marauder, 60, sheets.Chemistry(3, CondWith(Facet.ClassJob, conjurer), 0)),
+            Member(sheets, "索菲娜", 1, arcanist, 60, null),
+        ];
+        var affinity = new Affinity(new[] { "精靈族", "格鬥士", "貓魅族" }.Select(n => sheets.AffinityTarget(n)!).ToList());
+        var stats = TeamStats.Of(team, sheets.Mission(16)!, affinity);
+        var pool = new Stats(140, 120, 140);
+
+        Check("Screenshot: base stats 51/31/132, 31/142/41, 130/31/53, 31/108/75",
+            team.Select(r => r.Stats).SequenceEqual([new Stats(51, 31, 132), new Stats(31, 142, 41), new Stats(130, 31, 53), new Stats(31, 108, 75)]),
+            string.Join(", ", team.Select(r => r.Stats)));
+        Check("Screenshot: the archer shows 51/31/151 and the marauder 130/31/58 with their chemistry",
+            stats.Members[0].Effective == new Stats(51, 31, 151) && stats.Members[2].Effective == new Stats(130, 31, 58)
+            && stats.Members[0].State == ChemistryState.Active && stats.Members[2].State == ChemistryState.Active && stats.Members[1].State == ChemistryState.None,
+            string.Join(", ", stats.Members.Select(m => $"{m.Effective} {m.State}")));
+        Check("Screenshot: the team with pool 140/120/140 totals the game's 目前戰力 383/432/465", stats.Total + pool == new Stats(383, 432, 465), $"got {stats.Total + pool}");
+    }
+
+    private static void Triggers(SheetData sheets)
+    {
+        var mission = sheets.Mission(25)!;
+        bool Holds(Trigger trigger, Recruit self, params Recruit[] others) => trigger.Holds(self, [self, .. others], mission.RequiredLevel);
+
+        var hyur = Member(sheets, "人", 1, 1, 60);
+        var elezenMarauder = Member(sheets, "精", 2, 3, 60);
+        var elezenArcher = Member(sheets, "精2", 2, 5, 60);
+        var elezenLancer = Member(sheets, "精3", 2, 4, 60);
+        var lalaMarauder = Member(sheets, "拉", 3, 3, 60);
+        var roe = Member(sheets, "魯", 5, 6, 60);
+        var young = Member(sheets, "幼", 1, 1, 49);
+
+        Check("Trigger 執行任務: always", Holds(new Trigger.Always(), young, hyur, roe, lalaMarauder));
+        Check($"Trigger 達到分隊任務所需等級: level {mission.RequiredLevel} holds, below it does not",
+            Holds(new Trigger.AtMissionLevel(), hyur, roe) && !Holds(new Trigger.AtMissionLevel(), young, roe));
+        Check("Trigger 等級達到50以上: 60 holds, 49 does not", Holds(new Trigger.AtLevel(50), hyur) && !Holds(new Trigger.AtLevel(50), young));
+        Check("Trigger 與斧術士同行: another marauder holds, a marauder alone does not",
+            Holds(new Trigger.With(Facet.ClassJob, 3), hyur, elezenMarauder) && !Holds(new Trigger.With(Facet.ClassJob, 3), elezenMarauder, hyur, roe, young));
+        Check("Trigger 與精靈族同行: another Elezen holds, none does not",
+            Holds(new Trigger.With(Facet.Race, 2), hyur, elezenMarauder) && !Holds(new Trigger.With(Facet.Race, 2), elezenMarauder, hyur, roe));
+        Check("Trigger 與自己同種族人同行: another of my race holds, only me does not",
+            Holds(new Trigger.WithSame(Facet.Race), elezenMarauder, elezenArcher, roe) && !Holds(new Trigger.WithSame(Facet.Race), elezenMarauder, hyur, roe, lalaMarauder));
+        Check("Trigger 與自己同職業人同行: another of my class holds, only me does not",
+            Holds(new Trigger.WithSame(Facet.ClassJob), elezenMarauder, lalaMarauder) && !Holds(new Trigger.WithSame(Facet.ClassJob), elezenMarauder, hyur, roe, elezenArcher));
+        Check("Trigger 同行者與自己的種族不同: every other member must differ from me",
+            Holds(new Trigger.OthersDiffer(Facet.Race), hyur, elezenMarauder, elezenArcher, roe) && !Holds(new Trigger.OthersDiffer(Facet.Race), hyur, elezenMarauder, young, roe));
+        Check("Trigger 同行者與自己的職業不同: every other member must differ from me",
+            Holds(new Trigger.OthersDiffer(Facet.ClassJob), elezenMarauder, hyur, roe, elezenArcher) && !Holds(new Trigger.OthersDiffer(Facet.ClassJob), elezenMarauder, hyur, roe, lalaMarauder));
+        Check("Trigger 同行者的種族均不相同: all four distinct, a pair elsewhere in the team breaks it",
+            Holds(new Trigger.AllDistinct(Facet.Race), hyur, elezenMarauder, lalaMarauder, roe) && !Holds(new Trigger.AllDistinct(Facet.Race), hyur, elezenMarauder, elezenArcher, roe));
+        Check("Trigger 同行者的職業均不相同: all four distinct, a pair elsewhere in the team breaks it",
+            Holds(new Trigger.AllDistinct(Facet.ClassJob), hyur, elezenMarauder, elezenArcher, roe) && !Holds(new Trigger.AllDistinct(Facet.ClassJob), hyur, elezenMarauder, lalaMarauder, roe));
+        Check("Trigger 同種族者有3人以上: me and two others hold, me and one other do not",
+            Holds(new Trigger.AtLeastSame(Facet.Race, 3), elezenMarauder, elezenArcher, elezenLancer, hyur) && !Holds(new Trigger.AtLeastSame(Facet.Race, 3), elezenMarauder, elezenArcher, hyur, roe));
+        Check("Trigger 同職業者有3人以上: me and two others hold, me and one other do not",
+            Holds(new Trigger.AtLeastSame(Facet.ClassJob, 3), elezenMarauder, lalaMarauder, Member(sheets, "斧", 1, 3, 60), hyur)
+            && !Holds(new Trigger.AtLeastSame(Facet.ClassJob, 3), elezenMarauder, lalaMarauder, hyur, roe));
+
+        var leader = Member(sheets, "隊長", 1, 3, 60, sheets.Chemistry(4, 1, 4));
+        Recruit[] team = [leader, roe, elezenArcher, hyur];
+        var stats = TeamStats.Of(team, mission, Affinity.None);
+        var expected = team.Select(r => r.Stats with { Physical = r.Stats.Physical + r.Stats.Physical * 5 / 100 }).ToArray();
+        Check("TeamStats: a whole-team physical +5% adds floor(physical × 5%) to each member",
+            stats.Members.Select(m => m.Effective).SequenceEqual(expected) && stats.Total == expected.Aggregate(Stats.Zero, (s, x) => s + x),
+            string.Join(", ", stats.Members.Select(m => m.Effective)));
+
+        var unmet = Member(sheets, "未成", 1, 5, 60, sheets.Chemistry(3, CondWith(Facet.ClassJob, 3), 2));
+        var inactive = TeamStats.Of([unmet, hyur, roe, elezenArcher], mission, Affinity.None).Members[0];
+        Check("TeamStats: an unmet condition leaves the stats as they are and marks the chemistry inactive",
+            inactive.Effective == unmet.Stats && inactive.State == ChemistryState.Inactive, $"{inactive.Effective} {inactive.State}");
+    }
+
+    private static void AffinityRule(SheetData sheets)
+    {
+        var mission = sheets.Mission(16)!;
+        var archer = Member(sheets, "弓", 3, 5, 60, sheets.Chemistry(3, CondWith(Facet.ClassJob, 3), 2));
+        Recruit[] team = [archer, Member(sheets, "人", 1, 1, 60), Member(sheets, "魯", 5, 6, 60), Member(sheets, "精", 2, 4, 60)];
+
+        var byClass = new Affinity([sheets.AffinityTarget(sheets.ClassJobName(5))!]);
+        var covered = TeamStats.Of(team, mission, byClass).Members[0];
+        Check("Affinity: a member it covers has an unmet chemistry active at double the percentage (132 + floor(132 × 30%) = 171)",
+            covered.State == ChemistryState.Active && covered.ByAffinity && covered.Percent == 30 && covered.Effective.Tactical == 171,
+            $"{covered.Effective} {covered.State} {covered.Percent}%");
+
+        var elezen = new Affinity([sheets.AffinityTarget("精靈族")!]);
+        var notCovered = TeamStats.Of(team, mission, elezen).Members;
+        Check("Affinity: it covers only its own races and classes, and gives no chemistry to a member without one",
+            notCovered[0].State == ChemistryState.Inactive && notCovered[0].Effective == archer.Stats && notCovered[3].State == ChemistryState.None && notCovered[3].Effective == team[3].Stats);
+        Check("Affinity: equal by targets, so a re-read does not trigger a new solve", new Affinity([sheets.AffinityTarget("精靈族")!]) == elezen && elezen != Affinity.None);
+    }
+
+    private static void Ranking(SheetData sheets)
+    {
+        var team = TeamStats.Of(SyntheticRecruits(sheets).Take(4).ToList(), sheets.Mission(16)!, Affinity.None);
+        var required = new Stats(400, 400, 400);
+        var regimen = sheets.Regimens[0];
+        Plan Make(int trainings, Stats totals) =>
+            new(team, Stats.Zero, Enumerable.Repeat(regimen, trainings).ToList(), totals, required, Met.Of(totals, required), 60, (totals - required).Sum);
+
+        var fewerTrainings = Make(1, new Stats(400, 400, 300));
+        var smallerShortfall = Make(3, new Stats(400, 400, 390));
+        Check("Rank: at equal success, fewer trainings beat a smaller shortfall", Solver.Rank(fewerTrainings, smallerShortfall) < 0 && Solver.Rank(smallerShortfall, fewerTrainings) > 0,
+            $"shortfalls {fewerTrainings.Shortfall} and {smallerShortfall.Shortfall}");
+        Check("Rank: at equal trainings, the smaller shortfall leads", Solver.Rank(Make(2, new Stats(400, 400, 390)), Make(2, new Stats(400, 400, 300))) < 0);
+    }
+
     private static List<Recruit> SyntheticRecruits(SheetData sheets) =>
     [
         Make(sheets, "甲", 3, 60, false),
@@ -198,29 +386,34 @@ internal static class Checks
     ];
 
     private static Recruit Make(SheetData sheets, string name, uint classJob, int level, bool busy) =>
-        new(name, classJob, sheets.ClassJobName(classJob), level, sheets.MemberStats(classJob, level)!.Value, busy);
+        new(name, 1, classJob, sheets.ClassJobName(classJob), level, sheets.MemberStats(classJob, level)!.Value, null, busy);
 
     private static void EndToEnd(SheetData sheets)
     {
         var recruits = SyntheticRecruits(sheets);
+        recruits[0] = recruits[0] with { Chemistry = sheets.Chemistry(3, CondWith(Facet.ClassJob, 6), 4) };
+        recruits[4] = recruits[4] with { Race = 2, Chemistry = sheets.Chemistry(1, 1, 2) };
+        recruits[5] = recruits[5] with { Chemistry = sheets.Chemistry(5, CondWith(Facet.ClassJob, 1), 0) };
+        var affinity = new Affinity([sheets.AffinityTarget("精靈族")!]);
         var squadron = new Squadron(recruits, new Stats(140, 140, 120), Cap400);
 
         foreach (var (row, label) in new[] { (16u, "full"), (25u, "partial") })
         {
             var mission = sheets.Mission(row)!;
             var requirement = mission.Variants[0];
-            var plans = Solver.Solve(squadron, mission, requirement, sheets.Regimens);
+            var plans = Solver.Solve(squadron, mission, requirement, sheets.Regimens, affinity);
             var best = plans[0];
-            Console.WriteLine($"  {label}: row {row} {mission.Name} lv{mission.RequiredLevel} needs {requirement.Required}; best {best.SuccessPercent}% after {best.TrainingCount} trainings, team {string.Join(" ", best.Team.Select(t => $"{t.Name}({t.ClassJobName}{t.Level})"))}, pool {squadron.Pool} -> {best.TargetPool} via {string.Join(" > ", best.Training.Select(t => t.Name))}, totals {best.Totals}");
+            Console.WriteLine($"  {label}: row {row} {mission.Name} lv{mission.RequiredLevel} needs {requirement.Required}; best {best.SuccessPercent}% after {best.TrainingCount} trainings, team {string.Join(" ", best.Team.Recruits.Select(t => $"{t.Name}({t.ClassJobName}{t.Level})"))}, pool {squadron.Pool} -> {best.TargetPool} via {string.Join(" > ", best.Training.Select(t => t.Name))}, totals {best.Totals}");
 
-            var teamStats = best.Team.Aggregate(Stats.Zero, (s, m) => s + sheets.MemberStats(m.ClassJobId, m.Level)!.Value);
-            var valid = best.Team.Count == 4 && best.Team.Distinct().Count() == 4 && best.Team.All(m => !m.Busy)
-                && best.Team.Any(m => m.Level >= mission.RequiredLevel) && best.Totals == teamStats + best.TargetPool
+            var team = best.Team.Recruits.ToList();
+            var teamStats = TeamStats.Of(team, mission, affinity).Total;
+            var valid = team.Count == 4 && team.Distinct().Count() == 4 && team.All(m => !m.Busy)
+                && team.Any(m => m.Level >= mission.RequiredLevel) && best.Totals == teamStats + best.TargetPool
                 && Replay(squadron.Pool, best.Training, Cap400) == best.TargetPool && best.Met == Met.Of(best.Totals, requirement.Required);
             Check($"EndToEnd ({label}): the plan is four ready recruits whose stats plus the trained pool give its totals", valid);
 
-            var (bruteSuccess, bruteShortfall, bruteCount) = BruteBest(squadron, mission, requirement, sheets.Regimens);
-            Check($"EndToEnd ({label}): best success, shortfall and training count equal the brute force over every team and every sequence up to {BruteDepth}",
+            var (bruteSuccess, bruteShortfall, bruteCount) = BruteBest(squadron, mission, requirement, sheets.Regimens, affinity);
+            Check($"EndToEnd ({label}): best success, training count and shortfall equal the brute force over every team and every sequence up to {BruteDepth}",
                 best.SuccessPercent == bruteSuccess && best.Shortfall == bruteShortfall && best.TrainingCount == bruteCount && best.TrainingCount <= BruteDepth,
                 $"solver {best.SuccessPercent}%/short {best.Shortfall}/{best.TrainingCount}, brute {bruteSuccess}%/short {bruteShortfall}/{bruteCount}");
 
@@ -230,15 +423,15 @@ internal static class Checks
                     && best.Totals.Physical >= requirement.Required.Physical && best.Totals.Mental >= requirement.Required.Mental && best.Totals.Tactical >= requirement.Required.Tactical);
             }
 
-            Check($"EndToEnd ({label}): one plan per team, ranked", plans.Select(p => string.Join(",", p.Team.Select(t => t.Name))).Distinct().Count() == plans.Count
+            Check($"EndToEnd ({label}): one plan per team, ranked", plans.Select(p => string.Join(",", p.Team.Recruits.Select(t => t.Name))).Distinct().Count() == plans.Count
                 && plans.Zip(plans.Skip(1)).All(pair => Solver.Rank(pair.First, pair.Second) <= 0), $"{plans.Count} plans");
         }
 
         var tooHigh = sheets.Mission(25)!;
         var juniors = recruits.Select(r => r with { Level = 45, Stats = sheets.MemberStats(r.ClassJobId, 45)!.Value }).ToList();
-        Check("EndToEnd: no plan when no recruit reaches the mission level", Solver.Solve(squadron with { Recruits = juniors }, tooHigh, tooHigh.Variants[0], sheets.Regimens).Count == 0);
+        Check("EndToEnd: no plan when no recruit reaches the mission level", Solver.Solve(squadron with { Recruits = juniors }, tooHigh, tooHigh.Variants[0], sheets.Regimens, affinity).Count == 0);
         Check("EndToEnd: no plan with fewer than four ready recruits",
-            Solver.Solve(squadron with { Recruits = recruits.Select((r, i) => r with { Busy = i > 2 }).ToList() }, sheets.Mission(16)!, sheets.Mission(16)!.Variants[0], sheets.Regimens).Count == 0);
+            Solver.Solve(squadron with { Recruits = recruits.Select((r, i) => r with { Busy = i > 2 }).ToList() }, sheets.Mission(16)!, sheets.Mission(16)!.Variants[0], sheets.Regimens, affinity).Count == 0);
     }
 
     private static void Timing(SheetData sheets)
@@ -248,7 +441,7 @@ internal static class Checks
         var requirement = mission.Variants[0];
 
         var watch = Stopwatch.StartNew();
-        Solver.Solve(squadron, mission, requirement, sheets.Regimens);
+        Solver.Solve(squadron, mission, requirement, sheets.Regimens, Affinity.None);
         var cold = watch.Elapsed.TotalMilliseconds;
 
         var warm = new List<double>();
@@ -256,7 +449,7 @@ internal static class Checks
         for (var i = 0; i < 50; i++)
         {
             watch.Restart();
-            Solver.Solve(squadron, mission, requirement, sheets.Regimens);
+            Solver.Solve(squadron, mission, requirement, sheets.Regimens, Affinity.None);
             warm.Add(watch.Elapsed.TotalMilliseconds);
         }
 
@@ -290,7 +483,7 @@ internal static class Checks
         return best;
     }
 
-    private static (int Success, int Shortfall, int Count) BruteBest(Squadron squadron, Mission mission, Requirement requirement, IReadOnlyList<Regimen> regimens)
+    private static (int Success, int Shortfall, int Count) BruteBest(Squadron squadron, Mission mission, Requirement requirement, IReadOnlyList<Regimen> regimens, Affinity affinity)
     {
         var pools = BruteForce(squadron.Pool, squadron.Cap, regimens);
         var ready = squadron.Recruits.Where(r => !r.Busy).ToArray();
@@ -302,12 +495,12 @@ internal static class Checks
         {
             Recruit[] team = [ready[a], ready[b], ready[c], ready[d]];
             if (!team.Any(r => r.Level >= mission.RequiredLevel)) continue;
-            var stats = team.Aggregate(Stats.Zero, (s, r) => s + r.Stats);
+            var stats = TeamStats.Of(team, mission, affinity).Total;
             foreach (var (pool, count) in pools)
             {
                 var success = mission.SuccessPercent(requirement, Met.Of(stats + pool, requirement.Required));
                 var shortfall = Plan.ShortfallOf(stats + pool, requirement.Required);
-                if ((success, -shortfall, -count).CompareTo((best.Success, -best.Shortfall, -best.Count)) > 0) best = (success, shortfall, count);
+                if ((success, -count, -shortfall).CompareTo((best.Success, -best.Count, -best.Shortfall)) > 0) best = (success, shortfall, count);
             }
         }
 

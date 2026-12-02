@@ -11,7 +11,7 @@ public static class Solver
     /// The best plan of every eligible team, best first. Each team is scored against every reachable training pool,
     /// so the search has no depth limit: at most 70 teams times about 231 pools.
     /// </summary>
-    public static IReadOnlyList<Plan> Solve(Squadron squadron, Mission mission, Requirement requirement, IReadOnlyList<Regimen> regimens)
+    public static IReadOnlyList<Plan> Solve(Squadron squadron, Mission mission, Requirement requirement, IReadOnlyList<Regimen> regimens, Affinity affinity)
     {
         var graph = TrainingGraph.Build(squadron.Pool, squadron.Cap, regimens);
         var ready = squadron.Recruits.Where(r => !r.Busy).ToList();
@@ -20,13 +20,13 @@ public static class Solver
         {
             if (!team.Any(r => r.Level >= mission.RequiredLevel)) continue;
 
-            var teamStats = team.Aggregate(Stats.Zero, (sum, r) => sum + r.Stats);
+            var teamStats = TeamStats.Of(team, mission, affinity);
             Plan? best = null;
             foreach (var node in graph.Nodes)
             {
-                var totals = teamStats + node.Pool;
+                var totals = teamStats.Total + node.Pool;
                 var met = Met.Of(totals, requirement.Required);
-                var plan = new Plan(team, teamStats, node.Pool, node.Path, totals, requirement.Required, met, mission.SuccessPercent(requirement, met), (totals - requirement.Required).Sum);
+                var plan = new Plan(teamStats, node.Pool, node.Path, totals, requirement.Required, met, mission.SuccessPercent(requirement, met), (totals - requirement.Required).Sum);
                 if (best is null || Rank(plan, best) < 0) best = plan;
             }
 
@@ -38,16 +38,16 @@ public static class Solver
     }
 
     /// <summary>
-    /// Higher success first, then the smaller shortfall, so a plan no team can finish lands as close as chemistry
-    /// can carry it, then fewer training sessions, then teams that waste less mission EXP
-    /// (more recruits below the level cap, lower total level), then the larger margin over the requirement.
+    /// Higher success first, then fewer training sessions, then the smaller shortfall, so among plans that fall
+    /// equally short the closest one leads, then teams that waste less mission EXP (more recruits below the level cap,
+    /// lower total level), then the larger margin over the requirement.
     /// </summary>
     public static int Rank(Plan a, Plan b)
     {
         int order;
         if ((order = b.SuccessPercent.CompareTo(a.SuccessPercent)) != 0) return order;
-        if ((order = a.Shortfall.CompareTo(b.Shortfall)) != 0) return order;
         if ((order = a.TrainingCount.CompareTo(b.TrainingCount)) != 0) return order;
+        if ((order = a.Shortfall.CompareTo(b.Shortfall)) != 0) return order;
         if ((order = b.RecruitsBelowMaxLevel.CompareTo(a.RecruitsBelowMaxLevel)) != 0) return order;
         if ((order = a.TotalLevel.CompareTo(b.TotalLevel)) != 0) return order;
         return b.Slack.CompareTo(a.Slack);

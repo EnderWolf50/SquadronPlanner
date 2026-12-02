@@ -166,7 +166,7 @@ internal sealed class PlannerWindow : Window
         var key = (current, currentMission, requirement);
         if (solvedFor != key)
         {
-            plans = Solver.Solve(current, currentMission, requirement, sheets.Regimens);
+            plans = Solver.Solve(current, currentMission, requirement, sheets.Regimens, Affinity.None);
             solvedFor = key;
         }
 
@@ -210,8 +210,8 @@ internal sealed class PlannerWindow : Window
             {
                 SetupColumns(["出擊成員", "職業", "等級"], []);
 
-                foreach (var recruit in plan.Team) Row(recruit.Name, recruit.ClassJobName, recruit.Level.ToString(), recruit.Stats);
-                Row("成員合計", "", "", plan.TeamStats);
+                foreach (var recruit in plan.Team.Recruits) Row(recruit.Name, recruit.ClassJobName, recruit.Level.ToString(), recruit.Stats);
+                Row("成員合計", "", "", plan.Team.Total);
                 Row(plan.TrainingCount > 0 ? "訓練後的小隊訓練值" : "小隊訓練值", "", "", plan.TargetPool);
 
                 ImGui.TableNextRow();

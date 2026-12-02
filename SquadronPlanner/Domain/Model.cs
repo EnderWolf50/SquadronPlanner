@@ -44,7 +44,8 @@ public readonly record struct Met(bool Physical, bool Mental, bool Tactical)
     public bool All => Physical && Mental && Tactical;
 }
 
-public sealed record Recruit(string Name, uint ClassJobId, string ClassJobName, int Level, Stats Stats, bool Busy)
+/// <summary>A recruit. <see cref="Stats"/> come from class and level alone; <see cref="TeamStats.Of"/> adds chemistry.</summary>
+public sealed record Recruit(string Name, uint Race, uint ClassJobId, string ClassJobName, int Level, Stats Stats, Chemistry? Chemistry, bool Busy)
 {
     public const int MaxLevel = 60;
 }
@@ -112,8 +113,7 @@ public sealed record Squadron(IReadOnlyList<Recruit> Recruits, Stats Pool, int C
 }
 
 public sealed record Plan(
-    IReadOnlyList<Recruit> Team,
-    Stats TeamStats,
+    TeamStats Team,
     Stats TargetPool,
     IReadOnlyList<Regimen> Training,
     Stats Totals,
@@ -134,7 +134,7 @@ public sealed record Plan(
 
     public int TrainingCount => Training.Count;
 
-    public int RecruitsBelowMaxLevel => Team.Count(r => r.Level < Recruit.MaxLevel);
+    public int RecruitsBelowMaxLevel => Team.Recruits.Count(r => r.Level < Recruit.MaxLevel);
 
-    public int TotalLevel => Team.Sum(r => r.Level);
+    public int TotalLevel => Team.Recruits.Sum(r => r.Level);
 }

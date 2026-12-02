@@ -53,7 +53,7 @@ internal sealed unsafe class GameReader(SheetData sheets, IGameGui gameGui, IPlu
         {
             if (member.ENpcResidentId == 0) continue;
             var busy = (member.Flags & (GcArmyMemberFlag.OnSquadronMission | GcArmyMemberFlag.InTraining)) != 0;
-            recruits.Add(sheets.ToRecruit(member.ENpcResidentId, member.ClassJob, member.Level, busy));
+            recruits.Add(sheets.ToRecruit(member.ENpcResidentId, member.Race, member.ClassJob, member.Level, null, busy));
         }
 
         return new Squadron(recruits, new Stats(data->BonusPhysical, data->BonusMental, data->BonusTactical), cap);
