@@ -46,7 +46,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.OpenMainUi += ToggleWindow;
         commands.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "開關冒險者小隊計算機；/squadron debug 把讀到的任務資料寫進 dalamud.log",
+            HelpMessage = "開關冒險者小隊計算機\n/squadron debug → 把讀到的任務資料寫進 Dalamud 記錄（/xllog）",
         });
 
         lifecycle.RegisterListener(AddonEvent.PostSetup, GameReader.AddonName, OnSetup);
