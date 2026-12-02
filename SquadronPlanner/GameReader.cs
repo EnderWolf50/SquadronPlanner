@@ -60,6 +60,9 @@ internal sealed unsafe class GameReader(SheetData sheets, IGameGui gameGui, IPlu
         return new Reading(ReadSquadron(), mission, variant, shown, ReadAffinity(addon), ReadStats(addon, CurrentTotalsNodeId), ReadMemberList());
     }
 
+    /// <summary>Whether the addon of this name exists, visible or not.</summary>
+    public bool Loaded(string name) => !gameGui.GetAddonByName(name).IsNull;
+
     /// <summary>The visible, set-up addon of this name, or null.</summary>
     public AtkUnitBase* Ready(string name)
     {

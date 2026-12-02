@@ -18,6 +18,7 @@ internal sealed class PlannerWindow : Window
     private readonly SheetData sheets;
     private readonly StatIcons icons;
     private readonly IPluginLog log;
+    private readonly TeamAssigner assigner;
 
     private Squadron? squadron;
     private Reading reading;
@@ -36,11 +37,12 @@ internal sealed class PlannerWindow : Window
     private (Vector2 Position, Vector2 Size)? gameWindow;
     private Vector2 drawnSize;
 
-    public PlannerWindow(SheetData sheets, StatIcons icons, IPluginLog log) : base("冒險者小隊計算機###SquadronPlanner")
+    public PlannerWindow(SheetData sheets, StatIcons icons, IPluginLog log, TeamAssigner assigner) : base("冒險者小隊計算機###SquadronPlanner")
     {
         this.sheets = sheets;
         this.icons = icons;
         this.log = log;
+        this.assigner = assigner;
         Size = new Vector2(540, 600);
         drawnSize = Size.Value * ImGuiHelpers.GlobalScale;
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -220,6 +222,7 @@ internal sealed class PlannerWindow : Window
         ImGui.TextColored(plan.SuccessPercent >= 100 ? ImGuiColors.HealerGreen : ImGuiColors.DalamudOrange, $"成功率 {plan.SuccessPercent}%");
         ImGui.SameLine(0, 16);
         ImGui.Text(TrainingSummary(plan));
+        DrawAssign(plan, id);
 
         using (var table = ImRaii.Table($"##team{id}", 7, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingFixedFit))
         {
@@ -256,6 +259,47 @@ internal sealed class PlannerWindow : Window
         if (plan.TrainingCount == 0) return;
         ImGui.Text("訓練順序：");
         for (var i = 0; i < plan.Training.Count; i++) ImGui.BulletText($"{i + 1}. {plan.Training[i].Name}");
+    }
+
+    /// <summary>The one-click button that picks this plan's recruits in the game's member list, and how that went.</summary>
+    private void DrawAssign(Plan plan, string id)
+    {
+        var team = plan.Team.Recruits.Select(r => r.Name).ToList();
+        var state = assigner.State;
+        var mine = state.TeamOrEmpty.SequenceEqual(team);
+        var reason = state.Running ? (mine ? null : "正在編入另一組安排") : !assigner.MissionWindowOpen ? "任務視窗沒有打開" : null;
+
+        using (ImRaii.Disabled(state.Running || reason is not null))
+        {
+            if (ImGui.Button($"一鍵編入遊戲##{id}")) assigner.Start(team);
+        }
+
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("在遊戲的小隊成員名單勾選這四人。不會按出擊，出擊請自己確認。");
+        if (reason is not null)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled(reason);
+        }
+
+        if (!mine) return;
+        ImGui.PushTextWrapPos();
+        switch (state)
+        {
+            case Assignment.OpeningList:
+                ImGui.Text("正在打開小隊成員名單…");
+                break;
+            case Assignment.Toggling toggling:
+                ImGui.Text($"正在{(toggling.Select ? "勾選" : "取消")}「{toggling.Name}」…");
+                break;
+            case Assignment.Done:
+                ImGui.TextColored(ImGuiColors.HealerGreen, "已在小隊成員名單選好這四人，請確認後自行出擊。");
+                break;
+            case Assignment.Failed failed:
+                ImGui.TextColored(ImGuiColors.DalamudOrange, failed.Reason);
+                break;
+        }
+
+        ImGui.PopTextWrapPos();
     }
 
     private static void DrawChemistry(TeamMember member)

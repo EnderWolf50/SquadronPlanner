@@ -21,8 +21,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly ICommandManager commands;
     private readonly IAddonLifecycle lifecycle;
+    private readonly IFramework framework;
     private readonly IPluginLog log;
     private readonly GameReader reader;
+    private readonly TeamAssigner assigner;
     private readonly PlannerWindow window;
     private readonly WindowSystem windows = new("SquadronPlanner");
 
@@ -30,16 +32,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private bool openPending;
     private bool readFailureLogged;
 
-    public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IAddonLifecycle lifecycle, IDataManager data, IGameGui gameGui, ITextureProvider textures, IPluginLog log)
+    public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IAddonLifecycle lifecycle, IFramework framework, IDataManager data, IGameGui gameGui, ITextureProvider textures, IPluginLog log)
     {
         this.pluginInterface = pluginInterface;
         this.commands = commands;
         this.lifecycle = lifecycle;
+        this.framework = framework;
         this.log = log;
 
         var sheets = SheetData.Load(data.Excel);
         reader = new GameReader(sheets, gameGui, log);
-        window = new PlannerWindow(sheets, new StatIcons(textures), log);
+        assigner = new TeamAssigner(reader, log);
+        window = new PlannerWindow(sheets, new StatIcons(textures), log, assigner);
         windows.AddWindow(window);
 
         pluginInterface.UiBuilder.Draw += windows.Draw;
@@ -53,10 +57,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
         lifecycle.RegisterListener(AddonEvent.PostRefresh, GameReader.AddonName, OnRefresh);
         lifecycle.RegisterListener(AddonEvent.PostUpdate, GameReader.AddonName, OnUpdate);
         lifecycle.RegisterListener(AddonEvent.PreFinalize, GameReader.AddonName, OnFinalize);
+        framework.Update += OnFrameworkUpdate;
     }
 
     public void Dispose()
     {
+        framework.Update -= OnFrameworkUpdate;
         lifecycle.UnregisterListener(OnSetup, OnRefresh, OnUpdate, OnFinalize);
         commands.RemoveHandler(Command);
         pluginInterface.UiBuilder.OpenMainUi -= ToggleWindow;
@@ -112,8 +118,22 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (Environment.TickCount64 >= nextRead) Read((AtkUnitBase*)args.Addon.Address);
     }
 
+    private void OnFrameworkUpdate(IFramework _)
+    {
+        try
+        {
+            assigner.Tick();
+        }
+        catch (Exception e)
+        {
+            log.Error(e, "One-click assignment failed");
+            assigner.Cancel("編入時發生錯誤，已停止。詳情見 /xllog。");
+        }
+    }
+
     private void OnFinalize(AddonEvent type, AddonArgs args)
     {
+        assigner.Cancel("任務視窗已關閉，已停止編入。");
         openPending = false;
         window.Follow(null);
         window.IsOpen = false;
